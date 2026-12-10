@@ -19,6 +19,7 @@ def vulkan_components(sdk: Path):
     """Recent SDK tool archives omit headers/import libs; build matching official components."""
     prefix = ROOT/"build"/"vulkan-components"
     for name, revision in (("Vulkan-Headers","6802bb4733b63ed5efd3adb308a6c885ef180ea1"),
+                           ("SPIRV-Headers","496543121ce6419f23d6fa5d7194ba66c36212d2"),
                            ("Vulkan-Loader","fa218055ff4948b159f31d43f800c808a13d51df")):
         source = ROOT/"build"/name
         build = ROOT/"build"/(name+"-build")
@@ -60,10 +61,11 @@ def main():
                 headers = list(sdk.rglob("vulkan.h"))
                 libraries = [path for path in sdk.rglob("vulkan-1.lib") if '32' not in path.parent.name and 'x86' not in str(path.parent).lower()]
                 compilers = [path for path in sdk.rglob("glslc.exe") if '32' not in path.parent.name]
-                if compilers and (not headers or not libraries):
+                if compilers:
                     components = vulkan_components(sdk)
                     headers = list(components.rglob("vulkan.h"))
                     libraries = list(components.rglob("vulkan-1.lib"))
+                    config += [f"-DCMAKE_PREFIX_PATH={components}"]
                 if not headers or not libraries or not compilers:
                     raise SystemExit(f"Incomplete Vulkan SDK: headers={headers}, libraries={libraries}, compilers={compilers}")
                 config += [f"-DVulkan_INCLUDE_DIR={headers[0].parent.parent}",
@@ -85,7 +87,7 @@ def main():
             component_root = ROOT/"build"/"vulkan-components"
             for dll in component_root.rglob("vulkan-1.dll"):
                 shutil.copy2(dll,destination/dll.name)
-            for name in ("Vulkan-Headers","Vulkan-Loader"):
+            for name in ("Vulkan-Headers","SPIRV-Headers","Vulkan-Loader"):
                 source = ROOT/"build"/name
                 for license_file in source.glob("LICENSE*"):
                     if license_file.is_file():

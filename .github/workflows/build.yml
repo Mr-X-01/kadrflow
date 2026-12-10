@@ -90,6 +90,9 @@ jobs:
         # Native speech tools are compiled on the runner and included in the installer.
         run: pyinstaller KadrFlow.spec --noconfirm --clean
 
+      - name: Verify packaged speech engine and weights
+        run: python tools/check_speech_bundle.py dist/KadrFlow
+
       - name: Smoke test (headless HTTP)
         shell: pwsh
         run: |
@@ -209,6 +212,9 @@ jobs:
 
       - name: Build and sign app
         run: bash build_app.sh
+
+      - name: Verify packaged speech engine and weights
+        run: .venv/bin/python tools/check_speech_bundle.py dist/KadrFlow.app
 
       - name: Audio, subtitles and render regression tests
         run: >-
