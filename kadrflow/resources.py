@@ -42,14 +42,20 @@ def render_workers() -> int:
     на 4 — один, на 16 — три (больше не нужно, память и диск кончаются раньше).
     """
     default = max(1, min(3, (cpu_count() - 1) // 3))
+    default = max(1, round(default * power()/100))
     return _env_int("KADRFLOW_RENDER_WORKERS", default, 1, 6)
 
 
 def ffmpeg_threads() -> int:
     """Потоки одному ffmpeg: его доля от оставшихся ядер."""
     workers = render_workers()
-    default = max(1, (cpu_count() - 1) // max(1, workers))
+    default = max(1, int((cpu_count() - 1) / max(1, workers) * power()/100))
     return _env_int("KADRFLOW_FFMPEG_THREADS", default, 1, 32)
+
+
+def power() -> int:
+    from . import settings
+    return max(25, min(100, int(settings.get().get("render_power", 100))))
 
 
 def nice_level() -> int:
@@ -59,7 +65,13 @@ def nice_level() -> int:
 
 def whisper_threads() -> int:
     """Распознавание: половина ядер, чтобы окно оставалось отзывчивым."""
-    return _env_int("KADRFLOW_WHISPER_THREADS", max(1, cpu_count() // 2), 1, 32)
+    try:
+        from . import settings
+        cap = int(settings.get().get("cpu_cap", 100))
+    except Exception:
+        cap = 100
+    default = max(1, min(cpu_count() // 2, int(cpu_count() * cap * power() / 10000)))
+    return _env_int("KADRFLOW_WHISPER_THREADS", default, 1, 32)
 
 
 def low_priority() -> bool:
@@ -107,6 +119,7 @@ def subprocess_kwargs() -> Dict[str, Any]:
 def summary() -> Dict[str, Any]:
     return {
         "cpu": cpu_count(),
+        "power": power(),
         "render_workers": render_workers(),
         "ffmpeg_threads": ffmpeg_threads(),
         "whisper_threads": whisper_threads(),

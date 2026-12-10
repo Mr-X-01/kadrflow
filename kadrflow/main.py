@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import os
+import importlib.util
+import math
 import shutil
 import sys
 import uuid
@@ -49,6 +51,9 @@ class SettingsIn(BaseModel):
     download_dir: Optional[str] = None
     clips_dir: Optional[str] = None
     ask_folder: Optional[bool] = None
+    cpu_cap: Optional[int] = Field(None, ge=20, le=100)
+    render_power: Optional[int] = Field(None, ge=25, le=100)
+    gpu_preference: Optional[str] = Field(None, pattern="^(auto|integrated|discrete)$")
 
 
 class UpdateSettingsIn(BaseModel):
@@ -78,8 +83,8 @@ class ClipEdit(BaseModel):
     sub_free: Optional[List[float]] = None
     text: Optional[str] = None
     audio_track: Optional[int] = Field(None, ge=0)
-    start: Optional[float] = None
-    end: Optional[float] = None
+    start: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
+    end: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
     hook: Optional[str] = None
     title: Optional[str] = None
     caption: Optional[str] = None
@@ -95,6 +100,7 @@ class ClipEdit(BaseModel):
     sub_offset: Optional[int] = None
     sub_speed: Optional[str] = None
     cut_pauses: Optional[bool] = None
+    speed: Optional[float] = Field(None, ge=.8, le=1.5, allow_inf_nan=False)
 
 
 # Лимиты загрузки: интерфейс проверяет 4 ГБ, но сервер обязан проверять сам.
@@ -114,6 +120,10 @@ async def _lifespan(_app: FastAPI):
     youtube.recover()
     db.reset_stale_jobs()
     custom_fonts.sync()
+    from . import compute
+    compute.apply_cpu(app_settings.get().get("cpu_cap", 100))
+    if app_settings.get().get("gpu_preference", "auto") != "auto":
+        compute.apply_gpu()
     # пробный кадр GPU — в фоне: /api/health не должен ждать энкодер
     import threading as _threading
 
@@ -126,6 +136,10 @@ async def _lifespan(_app: FastAPI):
 app = FastAPI(title="KadrFlow", version=__version__, lifespan=_lifespan)
 from .youtube import router as youtube_router
 app.include_router(youtube_router)
+from .assistant import router as assistant_router
+app.include_router(assistant_router)
+from .models import router as models_router
+app.include_router(models_router)
 
 
 @app.middleware("http")
@@ -161,6 +175,8 @@ def _clean_clip_edit(body: ClipEdit) -> Dict[str, Any]:
     if data.get("sub_free"):
         try:
             x, y = (float(v) for v in data["sub_free"][:2])
+            if not math.isfinite(x) or not math.isfinite(y):
+                raise ValueError()
         except (TypeError, ValueError):
             raise HTTPException(400, "Неверная позиция субтитров") from None
         data["sub_free"] = [min(1.0, max(0.0, x)), min(1.0, max(0.0, y))]
@@ -220,6 +236,8 @@ def health() -> Dict[str, Any]:
         "ffprobe": probe,
         "whisper": transcribe.model_available(),
         "model": transcribe.model_cached(),
+        "youtube_runtime": bool(os.environ.get("KADRFLOW_NODE") and os.environ.get("KADRFLOW_POT_URL")),
+        "youtube_ejs": importlib.util.find_spec("yt_dlp_ejs") is not None,
         # диагностика рендера: только из кэша, чтобы не тормозить интерфейс
         # пробным кадром GPU (на Windows без NVENC это секунды ожидания)
         "hw": render.hw_cached(),
@@ -336,6 +354,8 @@ def settings_get() -> Dict[str, Any]:
 
     data = app_settings.get()
     data["hw_available"] = render.hw_encoder()
+    from . import compute
+    data["compute"] = compute.status()
     return data
 
 
@@ -345,12 +365,30 @@ def settings_set(body: SettingsIn) -> Dict[str, Any]:
 
     patch = {k: v for k, v in body.model_dump().items() if v is not None}
     data = app_settings.update(patch)
+    from . import compute
+    if "cpu_cap" in patch:
+        data["compute"] = compute.apply_cpu(data["cpu_cap"])
+    if "gpu_preference" in patch:
+        data["gpu_status"] = compute.apply_gpu()
     # выбор энкодера применяем сразу: кэш пробного кадра сбрасываем
     render.reset_hw_encoder()
     data["hw_available"] = render.hw_encoder()
     if sys.platform == "win32" and data["encoder"] == "gpu" and not data["hw_available"]:
         data["encoder_warning"] = "Аппаратный кодировщик недоступен. Клипы будут кодироваться на процессоре."
     return data
+
+
+@app.post("/api/compute/benchmark")
+def compute_benchmark():
+    if any(jobs.is_running(project["id"]) for project in db.list_projects(100)):
+        raise HTTPException(409, "Дождитесь завершения обработки перед тестом энкодеров")
+    return {"encoders": render.benchmark_encoders()}
+
+
+@app.get("/api/compute/adapters")
+def compute_adapters():
+    from . import compute
+    return {"adapters": compute.adapters()}
 
 
 @app.get("/api/system")
@@ -483,7 +521,7 @@ def project_composition(pid: str, body: Dict[str, Any]):
 @app.post("/api/composition/upload")
 async def upload_composition(kind: str = Form(...), file: UploadFile = File(...)):
     from . import composition
-    if kind not in ("logo", "game", "ad"):
+    if kind not in ("logo", "game", "ad", "music"):
         raise HTTPException(400, "Неизвестный тип файла")
     composition.ASSETS.mkdir(parents=True, exist_ok=True)
     temp = composition.ASSETS / (uuid.uuid4().hex + ".upload")
@@ -495,12 +533,21 @@ async def upload_composition(kind: str = Form(...), file: UploadFile = File(...)
                 if total > 200 * 1024 * 1024:
                     raise ValueError("Лимит файла — 200 МБ")
                 out.write(chunk)
-        target = composition.ASSETS / (uuid.uuid4().hex + (".png" if kind == "logo" else ".mp4"))
+        target = composition.ASSETS / (uuid.uuid4().hex + ({"logo": ".png", "music": ".m4a"}.get(kind, ".mp4")))
         if kind == "logo":
             from PIL import Image
             with Image.open(temp) as image:
                 image.thumbnail((2048, 2048))
                 image.convert("RGBA").save(target)
+        elif kind == "music":
+            duration = utils.media_duration(temp)
+            if not utils.audio_tracks(temp) or not 1 <= duration <= 3600:
+                raise ValueError("Нужен аудиофайл длительностью от 1 секунды до 1 часа")
+            result = utils.run([ffmpeg(), "-y", "-v", "error", "-i", str(temp), "-vn",
+                                "-ac", "2", "-ar", "48000", "-c:a", "aac", str(target)], timeout=600)
+            if result.returncode:
+                target.unlink(missing_ok=True)
+                raise ValueError("Не удалось прочитать музыкальный файл")
         else:
             info = utils.probe(temp)
             if not 1 <= info["duration"] <= (120 if kind == "ad" else 600):
@@ -520,7 +567,7 @@ def composition_asset(asset_id: str):
         path=composition.asset(asset_id)
     except ValueError as exc:
         raise HTTPException(404,str(exc)) from None
-    return FileResponse(path, media_type="image/png" if path.suffix==".png" else "video/mp4")
+    return FileResponse(path, media_type={".png": "image/png", ".m4a": "audio/mp4"}.get(path.suffix, "video/mp4"))
 
 
 @app.get("/api/composition/game-info/{asset_id}")

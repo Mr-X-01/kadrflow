@@ -36,6 +36,23 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements-desktop.txt pyinstaller
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.24.0"
+
+      - uses: actions/cache@v4
+        id: youtube-cache
+        with:
+          path: desktop/vendor.tar.gz
+          key: youtube-${{ runner.os }}-x64-${{ hashFiles('tools/build_youtube_bundle.py') }}
+
+      - name: Bundle local YouTube runtime
+        if: steps.youtube-cache.outputs.cache-hit != 'true'
+        run: python tools/build_youtube_bundle.py
+
+      - name: Test local YouTube runtime
+        run: python tools/youtube_bundle_smoke.py
+
       - name: Download Whisper model
         shell: pwsh
         run: |
@@ -58,13 +75,50 @@ jobs:
           tests.test_analyze tests.test_render tests.test_cut_pauses
           tests.test_reactions tests.test_ytdlp_ffmpeg tests.test_diagnostics
           tests.test_monitor tests.test_subtitles tests.test_audio_streaming
-          tests.test_render_watchdog -v
+          tests.test_render_watchdog tests.test_ai tests.test_models_compute tests.test_composition tests.test_whisper_cpp -v
 
       - name: Full suite
         run: python -m unittest discover -s tests -t . -v
 
+      - name: Prepare official Vulkan SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = Join-Path $env:RUNNER_TEMP "vulkan-sdk.exe"
+          $sdk = Join-Path $env:RUNNER_TEMP "vulkan-sdk"
+          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/1.4.363.1/windows/vulkan_sdk.exe?Human=true" -OutFile $installer
+          $signature = Get-AuthenticodeSignature $installer
+          if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Subject -notmatch "LunarG") { throw "Invalid Vulkan SDK signature" }
+          & 7z x $installer "-o$sdk" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK extraction failed" }
+          $compiler = Get-ChildItem $sdk -Recurse -Filter glslc.exe | Select-Object -First 1
+          if (-not $compiler) { throw "Vulkan shader compiler missing" }
+          $sdkRoot = Split-Path (Split-Path $compiler.FullName)
+          "VULKAN_SDK=$sdkRoot" >> $env:GITHUB_ENV
+          (Split-Path $compiler.FullName) >> $env:GITHUB_PATH
+
+      - uses: actions/cache@v4
+        id: speech-cache
+        with:
+          path: |
+            build/whisper-source
+            build/whisper-bundle
+            build/ggml-models
+          key: speech-${{ runner.os }}-x64-${{ hashFiles('tools/build_whisper_cpp.py') }}
+
+      - name: Build native speech (Vulkan and CPU)
+        if: steps.speech-cache.outputs.cache-hit != 'true'
+        run: python tools/build_whisper_cpp.py
+
+      - name: Native speech integration test
+        run: python tools/whisper_cpp_smoke.py
+
       - name: Build
+        # Native speech tools are compiled on the runner and included in the installer.
         run: pyinstaller KadrFlow.spec --noconfirm --clean
+
+      - name: Verify packaged speech engine and weights
+        run: python tools/check_speech_bundle.py dist/KadrFlow
 
       - name: Smoke test (headless HTTP)
         shell: pwsh
@@ -76,7 +130,7 @@ jobs:
           try {
             $base = "http://127.0.0.1:8799"
             $ok = $false
-            for ($i = 0; $i -lt 80; $i++) {
+            for ($i = 0; $i -lt 240; $i++) {
               Start-Sleep -Milliseconds 500
               try {
                 $r = Invoke-WebRequest -UseBasicParsing "$base/api/health" -TimeoutSec 2
@@ -84,6 +138,8 @@ jobs:
               } catch { }
             }
             if (-not $ok) { throw "Приложение не ответило на /api/health" }
+            $health = Invoke-RestMethod "$base/api/health" -TimeoutSec 5
+            if (-not $health.youtube_runtime -or -not $health.youtube_ejs) { throw "YouTube runtime missing from packaged app" }
 
             # /api/system читает PDH-счётчики GPU. Раньше этот путь не проверялся
             # на реальной Windows — именно здесь мог падать процесс мониторинга.
@@ -177,14 +233,51 @@ jobs:
           actual=$(shasum -a 256 build/whisper-small/model.bin | cut -d ' ' -f 1)
           test "$actual" = "$expected"
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.24.0"
+
+      - uses: actions/cache@v4
+        id: youtube-cache
+        with:
+          path: desktop/vendor.tar.gz
+          key: youtube-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('tools/build_youtube_bundle.py') }}
+
+      - name: Bundle local YouTube runtime
+        if: steps.youtube-cache.outputs.cache-hit != 'true'
+        run: .venv/bin/python tools/build_youtube_bundle.py
+
+      - name: Test local YouTube runtime
+        run: .venv/bin/python tools/youtube_bundle_smoke.py
+
+      - uses: actions/cache@v4
+        id: speech-cache
+        with:
+          path: |
+            build/whisper-source
+            build/whisper-bundle
+            build/ggml-models
+          key: speech-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('tools/build_whisper_cpp.py') }}
+
+      - name: Build native speech (Metal on Apple Silicon)
+        if: steps.speech-cache.outputs.cache-hit != 'true'
+        run: .venv/bin/python tools/build_whisper_cpp.py
+
+      - name: Native speech integration test
+        run: .venv/bin/python tools/whisper_cpp_smoke.py
+
       - name: Build and sign app
         run: bash build_app.sh
+
+      - name: Verify packaged speech engine and weights
+        run: .venv/bin/python tools/check_speech_bundle.py dist/KadrFlow.app
 
       - name: Audio, subtitles and render regression tests
         run: >-
           .venv/bin/python -m unittest tests.test_audio_streaming
-          tests.test_subtitles tests.test_render_watchdog tests.test_analyze
-          tests.test_reactions tests.test_render tests.test_cut_pauses -v
+          tests.test_subtitles tests.test_ytdlp_ffmpeg tests.test_render_watchdog tests.test_analyze
+          tests.test_reactions tests.test_render tests.test_cut_pauses tests.test_ai
+          tests.test_models_compute tests.test_composition tests.test_whisper_cpp -v
 
       - name: Smoke test (headless HTTP)
         shell: bash
@@ -200,7 +293,7 @@ jobs:
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true; cat "$RUNNER_TEMP/kadrflow.log"' EXIT
           ready=0
-          for _ in {1..80}; do
+          for _ in {1..240}; do
             if curl -fsS http://127.0.0.1:8799/api/health -o "$RUNNER_TEMP/health.json"; then
               ready=1
               break
@@ -209,7 +302,7 @@ jobs:
           done
           test "$ready" -eq 1
           export EXPECTED_VERSION=$(.venv/bin/python tools/version.py)
-          .venv/bin/python -c 'import json,os; data=json.load(open(os.environ["RUNNER_TEMP"] + "/health.json")); assert data["ok"] and data["version"] == os.environ["EXPECTED_VERSION"], data'
+          .venv/bin/python -c 'import json,os; data=json.load(open(os.environ["RUNNER_TEMP"] + "/health.json")); assert data["ok"] and data["version"] == os.environ["EXPECTED_VERSION"] and data["youtube_runtime"] and data["youtube_ejs"], data'
 
       - name: Package macOS app
         run: |

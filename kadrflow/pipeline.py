@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -41,6 +42,9 @@ DEFAULT_OPTIONS: Dict[str, Any] = {
     "sub_free": None,
     "force_hd": False,
     "cut_pauses": False,
+    "ai_enabled": False,
+    "ai_instruction": "",
+    "speed": 1.0,
 }
 
 
@@ -51,6 +55,13 @@ def normalize_options(raw: Optional[Dict[str, Any]]) -> Dict[str, Any]:
             if value is not None:
                 opts[key] = value
     opts["cut_pauses"] = bool(opts.get("cut_pauses"))
+    opts["ai_enabled"] = bool(opts.get("ai_enabled"))
+    opts["ai_instruction"] = str(opts.get("ai_instruction") or "")[:2000]
+    try:
+        speed = float(opts.get("speed", 1.0))
+        opts["speed"] = max(.8, min(1.5, speed)) if math.isfinite(speed) else 1.0
+    except (TypeError, ValueError):
+        opts["speed"] = 1.0
     try:
         opts["count"] = int(opts["count"])
     except Exception:
@@ -276,7 +287,26 @@ def _clip_settings(opts: Dict[str, Any]) -> Dict[str, Any]:
         "sub_font": opts["sub_font"], "sub_position": opts["sub_position"],
         "sub_offset": opts["sub_offset"], "sub_free": opts.get("sub_free"), "sub_speed": opts["sub_speed"],
         "segments": bool(opts.get("segments")), "cut_pauses": bool(opts.get("cut_pauses")),
+        "speed": opts.get("speed", 1.0),
     }
+
+
+def _find_moments(pid: str, segments: List[Dict[str, Any]], source: Path,
+                  duration: float, opts: Dict[str, Any], *, audio_track: Optional[int] = None):
+    if opts.get("ai_enabled"):
+        from . import ai
+        try:
+            _check_cancel(pid)
+            found = ai.plan(segments, duration, opts, check_cancel=lambda: _check_cancel(pid))
+            _check_cancel(pid)
+            db.merge_meta(pid, {"ai_model": ai.config()["model"], "ai_clips": len(found),
+                                "ai_error": None})
+            return found
+        except ai.AIError as exc:
+            db.merge_meta(pid, {"ai_error": str(exc)[:300], "ai_clips": 0})
+    return analyze.find_segments(segments, source, duration, count=opts["count"] or 0,
+        min_dur=opts["min_dur"], max_dur=opts["max_dur"], target_dur=opts["target_dur"],
+        audio_track=audio_track)
 
 
 def _prepare_segments(pid: str, project: Dict[str, Any], opts: Dict[str, Any],
@@ -307,11 +337,7 @@ def _prepare_segments(pid: str, project: Dict[str, Any], opts: Dict[str, Any],
                   "segments": len(transcript.get("segments") or [])})
 
     progress(0.72, "Поиск вирусных моментов")
-    found = analyze.find_segments(
-        transcript["segments"], audio["path"], duration,
-        count=opts["count"] or 0, min_dur=opts["min_dur"],
-        max_dur=opts["max_dur"], target_dur=opts["target_dur"],
-    )
+    found = _find_moments(pid, transcript["segments"], audio["path"], duration, opts)
     if not found:
         raise RuntimeError("Не нашлось связных фрагментов. Попробуйте увеличить длину клипа.")
 
@@ -532,13 +558,8 @@ def process_project(pid: str) -> None:
         })
 
         progress(0.55, "Поиск вирусных моментов")
-        found = analyze.find_segments(
-            transcript["segments"], source, duration,
-            count=opts["count"] or 0,
-            min_dur=opts["min_dur"], max_dur=opts["max_dur"],
-            target_dur=opts["target_dur"],
-            audio_track=audio_track,
-        )
+        found = _find_moments(pid, transcript["segments"], source, duration, opts,
+                              audio_track=audio_track)
         if not found:
             raise RuntimeError("Не нашлось связных фрагментов. Попробуйте увеличить длину клипа.")
 
@@ -549,6 +570,7 @@ def process_project(pid: str) -> None:
             "sub_font": opts["sub_font"], "sub_position": opts["sub_position"],
             "sub_offset": opts["sub_offset"], "sub_free": opts.get("sub_free"),
             "sub_speed": opts["sub_speed"], "cut_pauses": bool(opts.get("cut_pauses")),
+            "speed": opts.get("speed", 1.0),
         }
         _check_cancel(pid)
         total = len(found)
@@ -691,7 +713,26 @@ def clip_srt(clip: Dict[str, Any]) -> str:
                 spans = _pause_spans(Path(source), float(clip["start"]), float(clip["end"]))
             if not spans or (output_length and abs(_subtitle_timeline(clip, spans)[2] - output_length) > 0.15):
                 raise ValueError("Пересоберите клип, чтобы восстановить точный тайминг SRT.")
-    return subtitles.to_srt(*_subtitle_timeline(clip, spans or []))
+    words, start, end = _subtitle_timeline(clip, spans or [])
+    speed = float(settings.get("speed", 1.0))
+    composition = settings.get("composition_info") or {}
+    ad_at = composition.get("ad_at")
+    ad_length = float(composition.get("ad_duration") or 0)
+    if speed != 1.0 or ad_length:
+        shifted = []
+        for word in words:
+            a, b = max(0.0, float(word["start"]) - start), min(end-start, float(word["end"]) - start)
+            if b <= a:
+                continue
+            if ad_at is not None and ad_length:
+                if a >= float(ad_at):
+                    a += ad_length; b += ad_length
+                elif b > float(ad_at):
+                    b = float(ad_at)
+            if b > a:
+                shifted.append({**word, "start": a/speed, "end": b/speed})
+        return subtitles.to_srt(shifted, 0, (end-start+ad_length)/speed)
+    return subtitles.to_srt(words, start, end)
 
 
 def _render_one(source: Path, workdir: Path, clip: Dict[str, Any],
@@ -707,10 +748,11 @@ def _render_one(source: Path, workdir: Path, clip: Dict[str, Any],
     composition_conf = (opts or {}).get("composition") or {}
     panel_size = None
     render_aspect = settings.get("aspect", "9:16")
-    if composition_conf.get("game"):
+    if composition_conf.get("game") and composition_conf.get("game_layout", "split60") != "pip":
         from . import composition
         full_w, full_h = render.ASPECTS.get(render_aspect, (1080, 1920))
-        panel_h = int(full_h * .60) // 2 * 2
+        share = .50 if composition_conf.get("game_layout") == "split50" else .60
+        panel_h = int(full_h * share) // 2 * 2
         panel_size = (full_w, panel_h)
         render_aspect = f"{full_w}:{panel_h}"
 
@@ -782,6 +824,10 @@ def _render_one(source: Path, workdir: Path, clip: Dict[str, Any],
                 canvas=render.ASPECTS.get(settings.get("aspect", "9:16")),
                 main_prepared=bool(panel_size), variation=int(clip["idx"]))
 
+        if float(settings.get("speed", 1.0)) != 1.0:
+            from . import composition
+            composition.retime(encoded, float(settings["speed"]))
+
         thumb = preview = None
         try:
             thumb = render.make_thumb(encoded, staged / thumb_path.name,
@@ -836,7 +882,7 @@ def rerender_clip(clip_id: str, payload: Dict[str, Any],
     if settings.get("segments"):
         raise RuntimeError("Клип собран в экономном режиме из фрагмента. Шаблон меняется до запуска нарезки.")
     for key in ("aspect", "mode", "subtitles", "accent", "uppercase", "show_hook", "focus_x",
-                "sub_size", "sub_font", "sub_position", "sub_offset", "sub_speed", "cut_pauses"):
+                "sub_size", "sub_font", "sub_position", "sub_offset", "sub_speed", "cut_pauses", "speed"):
         if key in payload and payload[key] is not None:
             settings[key] = payload[key]
     start = float(payload.get("start", clip["start"]))

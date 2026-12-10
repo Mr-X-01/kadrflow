@@ -24,6 +24,8 @@ class _TempData(unittest.TestCase):
         config._ffmpeg_cache = None
         config._ffprobe_cache = None
         self._old_path = os.environ.get("PATH", "")
+        from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
+        self._ffmpeg_location_token = FFmpegPostProcessor._ffmpeg_location.set(None)
 
     def tearDown(self) -> None:
         config.DATA_DIR = self._old_data
@@ -31,6 +33,8 @@ class _TempData(unittest.TestCase):
         config._ffmpeg_cache = None
         config._ffprobe_cache = None
         os.environ["PATH"] = self._old_path
+        from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
+        FFmpegPostProcessor._ffmpeg_location.reset(self._ffmpeg_location_token)
 
 
 class BinDirTest(_TempData):
@@ -67,6 +71,23 @@ class BinDirTest(_TempData):
 
 
 class YtDlpSeesFfmpegTest(_TempData):
+    def test_external_downloader_inherits_system_http_proxy(self):
+        proxy = 'http://127.0.0.1:10808'
+        with mock.patch('urllib.request.getproxies', return_value={'https':proxy}), \
+             mock.patch('urllib.request.proxy_bypass', return_value=False):
+            opts = downloader.ytdlp_ffmpeg({}, source_url='https://youtube.com/watch?v=test')
+        self.assertEqual(opts['proxy'], proxy)
+
+    def test_proxy_bypass_and_explicit_disable_are_preserved(self):
+        with mock.patch('urllib.request.getproxies', return_value={'https':'http://127.0.0.1:10808'}), \
+             mock.patch('urllib.request.proxy_bypass', return_value=True):
+            opts = downloader.ytdlp_ffmpeg({}, source_url='https://local.example/video')
+        self.assertNotIn('proxy', opts)
+        with mock.patch('urllib.request.getproxies') as get_proxies:
+            opts = downloader.ytdlp_ffmpeg({'proxy':''}, source_url='https://youtube.com/watch?v=test')
+        self.assertEqual(opts['proxy'], '')
+        get_proxies.assert_not_called()
+
     def test_partial_download_gate_passes_with_clean_path(self):
         """PATH как в бандле .app (без ffmpeg), но data/bin даёт команду ffmpeg."""
         # эмулируем урезанный PATH: пустая папка — ffmpeg заведомо не находится
@@ -100,6 +121,34 @@ class YtDlpSeesFfmpegTest(_TempData):
 
 
 class YouTubeQualityTest(unittest.TestCase):
+    def test_sections_work_when_only_default_client_is_available(self):
+        for pot in (False, True):
+            with self.subTest(pot=pot), tempfile.TemporaryDirectory() as tmp:
+                seen = []
+                class DefaultOnlyClient:
+                    def __init__(self, opts):
+                        self.opts = opts
+                        seen.append(opts)
+                    def __enter__(self): return self
+                    def __exit__(self, *args): return False
+                    def extract_info(self, url, download=False):
+                        if self.opts.get('extractor_args', {}).get('youtube', {}).get('player_client'):
+                            raise downloader.DownloadError('The page needs to be reloaded')
+                        Path(self.opts['outtmpl'].replace('%(ext)s', 'mp4')).write_bytes(b'video')
+                        return {}
+                with mock.patch('yt_dlp.YoutubeDL', DefaultOnlyClient), \
+                     mock.patch.object(downloader, 'ensure_path'), \
+                     mock.patch.object(downloader, 'ytdlp_ffmpeg_ready', return_value=True), \
+                     mock.patch.object(downloader, 'ytdlp_ffmpeg'), \
+                     mock.patch.object(downloader, '_probe_dims', return_value={'height':1080}), \
+                     mock.patch.object(downloader, '_pot_enabled', return_value=pot), \
+                     mock.patch.dict(os.environ, {'KADRFLOW_NODE':'bundled-node', 'KADRFLOW_POT_URL':'http://127.0.0.1:4416'}):
+                    path = downloader.download_section('https://youtube.com/watch?v=test', Path(tmp), 30, 35)
+                self.assertTrue(path.is_file())
+                self.assertEqual(len(seen), 1)
+                self.assertEqual(seen[0]['js_runtimes'], {'node':{'path':'bundled-node'}})
+                self.assertEqual('youtubepot-bgutilhttp' in seen[0].get('extractor_args', {}), pot)
+
     def test_pot_client_is_checked_after_sd_response(self):
         sd = {"formats": [{"format_id": "18", "vcodec": "avc1", "height": 360}]}
         hd = {"formats": [{"format_id": "137", "vcodec": "avc1", "height": 1080}]}

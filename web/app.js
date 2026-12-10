@@ -61,6 +61,9 @@ const BUNDLED_FONT_OPTIONS = [
   { key: "robotocond", label: "Roboto Condensed", group: "База" },
   { key: "lato", label: "Lato Black", group: "База" },
   { key: "ptsans", label: "PT Sans Narrow", group: "Узкие" },
+  { key: "geologica", label: "Geologica Bold", group: "База" },
+  { key: "plexcond", label: "IBM Plex Sans Condensed (латиница)", group: "Узкие" },
+  { key: "rubikmono", label: "Rubik Mono One", group: "Акцентные" },
   { key: "oswald", label: "Oswald", group: "Узкие" },
   { key: "rubik", label: "Rubik ExtraBold", group: "Плотные" },
   { key: "exo2", label: "Exo 2", group: "Плотные" },
@@ -95,6 +98,9 @@ function fontOptionsHTML(selected) {
 
 const BUNDLED_FONT_CSS = {
   montserrat: "VCMontserrat",
+  geologica: "VCGeologica",
+  plexcond: "VCPlexCond",
+  rubikmono: "VCRubikMono",
   russo: "VCRusso",
   ptsans: "VCPTSans",
   lato: "VCLato",
@@ -225,6 +231,8 @@ const DUR_PRESETS = {
   "30-90": { min: 30, max: 90, target: 55, label: "30–90 сек" }
 };
 
+const FRAME_ASPECTS = ["9:16", "4:5", "1:1", "4:3", "16:9", "21:9", "3:4", "2:3"];
+
 const state = {
   projects: [],
   current: null,
@@ -255,6 +263,9 @@ const state = {
     subOffset: 0,
     subSpeed: "calm",
     cutPauses: false,
+    aiEnabled: false,
+    aiInstruction: "",
+    speed: 1.0,
     cookies: "",
     fontTarget: "#fontSelect"
   }
@@ -385,7 +396,7 @@ function heroHTML() {
         ${optIcon("aspect", "ico-cyan")}
         <span class="opt-label">Формат</span>
         <div class="seg" data-group="aspect">
-          ${["9:16", "1:1", "16:9", "4:5"].map((a) => `<button data-val="${a}" class="${o.aspect === a ? "active" : ""}">${a}</button>`).join("")}
+          ${FRAME_ASPECTS.map((a) => `<button data-val="${a}" class="${o.aspect === a ? "active" : ""}">${a}</button>`).join("")}
         </div>
       </div>
       <div class="opt">
@@ -432,6 +443,10 @@ function heroHTML() {
           <option value="edge" ${o.cookies === "edge" ? "selected" : ""}>Cookies из Edge</option>
         </select>
       </div>
+      <div class="opt">
+        <label for="playbackSpeed" class="opt-label">Скорость воспроизведения</label>
+        <select id="playbackSpeed">${[.8, 1, 1.1, 1.25, 1.5].map(speed => `<option value="${speed}" ${(o.speed || 1) === speed ? "selected" : ""}>${speed}×</option>`).join("")}</select>
+      </div>
       <div class="opt wide">
         <div class="opt-head">${optIcon("style", "ico-pink")}<span class="opt-label">Стиль субтитров</span></div>
         <div class="substyle">
@@ -467,12 +482,24 @@ function heroHTML() {
           <div class="font-sample" id="fontSample" style="font-family:${FONT_CSS[o.subFont] || "VCMontserrat"}">ПРИМЕР СУБТИТРОВ</div>
         </div>
       </div>
+      <div class="opt wide">
+        <span class="opt-label">Выбор моментов нейросетью</span>
+        <label class="toggle"><input type="checkbox" id="aiModeToggle" ${o.aiEnabled ? "checked" : ""}/><span class="track"></span><span>ИИ-режим</span></label>
+        <label for="aiInstruction">Задание для модели</label>
+        <input id="aiInstruction" type="text" maxlength="2000" placeholder="Например: законченные мысли про технологии, без вступления" value="${esc(o.aiInstruction || "")}">
+        <p class="set-hint">При включении текст расшифровки передаётся выбранной модели. Для обработки на своём компьютере выберите Ollama или LM Studio.</p>
+        <button class="btn-ghost" type="button" id="aiConfigBtn">Настроить модель</button>
+      </div>
       <div class="composition-inline wide" id="compositionSettings"></div>
     </div>
   </section>`;
 }
 
 function bindHero() {
+  $("#playbackSpeed")?.addEventListener("change", event => { state.opts.speed = Number(event.target.value); });
+  $("#aiModeToggle")?.addEventListener("change", (event) => { state.opts.aiEnabled = event.target.checked; });
+  $("#aiInstruction")?.addEventListener("input", (event) => { state.opts.aiInstruction = event.target.value; });
+  $("#aiConfigBtn")?.addEventListener("click", openAISettings);
   $("#discoverBtn")?.addEventListener("click", openDiscovery);
   const compositionRoot = $("#compositionSettings");
   if (compositionRoot) openComposition(null, compositionRoot);
@@ -560,6 +587,9 @@ function heroOptions() {
     sub_offset: state.opts.subOffset,
     sub_speed: state.opts.subSpeed,
     cut_pauses: state.opts.cutPauses,
+    ai_enabled: state.opts.aiEnabled,
+    ai_instruction: state.opts.aiInstruction,
+    speed: state.opts.speed || 1,
     language: state.opts.language || "auto",
     cookies_browser: state.opts.cookies
   };
@@ -1029,7 +1059,7 @@ function streamHomeHTML() {
       <div class="stream-format">
         <span>Формат клипов</span>
         <div class="seg" data-group="aspect">
-          ${["9:16", "1:1", "16:9", "4:5"].map((a) => `<button data-val="${a}" class="${state.opts.aspect === a ? "active" : ""}">${a}</button>`).join("")}
+          ${FRAME_ASPECTS.map((a) => `<button data-val="${a}" class="${state.opts.aspect === a ? "active" : ""}">${a}</button>`).join("")}
         </div>
       </div>
     </div>
@@ -1127,6 +1157,8 @@ function resultsHTML() {
   <div class="project-head results-head">
     <div>
       <h2>${esc(project.title || project.url)}</h2>
+      ${project.meta?.ai_error ? `<p class="set-hint">ИИ-выбор недоступен: ${esc(project.meta.ai_error)}. Использован обычный анализ.</p>` : ""}
+      ${project.meta?.ai_clips ? `<p class="set-hint">Моменты выбраны моделью ${esc(project.meta.ai_model)} · ${project.meta.ai_clips} клипов</p>` : ""}
       <div class="project-meta">
         <span>${ready.length} ${plural(ready.length, "клип", "клипа", "клипов")}</span>
         ${project.duration ? `<span>${fmtDur(project.duration)} исходник</span>` : ""}
@@ -1830,7 +1862,7 @@ function openEditor(clipId) {
               <div class="field">
                 <label for="edAspect">Формат</label>
                 <select id="edAspect">
-                  ${["9:16", "1:1", "16:9", "4:5"].map((a) => `<option value="${a}" ${(s.aspect || "9:16") === a ? "selected" : ""}>${a}</option>`).join("")}
+                  ${FRAME_ASPECTS.map((a) => `<option value="${a}" ${(s.aspect || "9:16") === a ? "selected" : ""}>${a}</option>`).join("")}
                 </select>
               </div>
               <div class="field">
@@ -1856,6 +1888,7 @@ function openEditor(clipId) {
               <label class="toggle"><input type="checkbox" id="edUpper" ${s.uppercase !== false ? "checked" : ""}/><span class="track"></span><span>КАПСОМ</span></label>
               <label class="toggle"><input type="checkbox" id="edShowHook" ${s.show_hook !== false ? "checked" : ""}/><span class="track"></span><span>Хук сверху</span></label>
               <label class="toggle"><input type="checkbox" id="edCutPauses" ${s.cut_pauses ? "checked" : ""}/><span class="track"></span><span>Вырезать паузы</span></label>
+              <label>Скорость<select id="edSpeed">${[.8,1,1.1,1.25,1.5].map(speed => `<option value="${speed}" ${Number(s.speed || 1) === speed ? "selected" : ""}>${speed}×</option>`).join("")}</select></label>
             </div>
             <div class="row2">
               <div class="field">
@@ -1979,6 +2012,7 @@ function openEditor(clipId) {
       uppercase: $("#edUpper").checked,
       show_hook: $("#edShowHook").checked,
       cut_pauses: $("#edCutPauses").checked,
+      speed: Number($("#edSpeed").value),
       accent: chosenAccent,
       sub_font: $("#edFont").value,
       sub_size: Number($("#edSize").value),
@@ -2278,12 +2312,26 @@ async function openSettings() {
       <div class="modal-body settings-body">
         <div class="form-card set-section">
           <h4>Кодирование клипов</h4>
+          <button type="button" class="btn-ghost" id="settingsAI">Модели и ИИ-помощник</button>
+          <button type="button" class="btn-ghost" id="settingsSpeech">Модели распознавания речи</button>
           <div class="set-seg" id="setEncoder">
             ${modes.map(([k, label]) => `<button data-val="${k}" class="${conf.encoder === k ? "active" : ""}">${label}</button>`).join("")}
           </div>
           <div class="set-hint">
             Видеокарта ускоряет кодирование, когда доступен аппаратный кодировщик${conf.hw_available ? ` (${esc(conf.hw_available)})` : ""}.
           </div>
+          <label for="setRenderPower">Мощность: <b id="renderPowerValue">${conf.render_power ?? 100}%</b></label>
+          <input id="setRenderPower" type="range" min="25" max="100" step="5" value="${conf.render_power ?? 100}">
+          <p class="set-hint">Число параллельных рендеров и потоков для новых задач.</p>
+          <label for="setCpuCap">Лимит CPU обработки: <b id="cpuCapValue">${conf.cpu_cap ?? 100}%</b></label>
+          <input id="setCpuCap" type="range" min="20" max="100" step="5" value="${conf.cpu_cap ?? 100}">
+          <p class="set-hint">Windows: общий лимит приложения и его дочерних процессов. macOS/Linux: ограничение дочерних процессов и числа потоков Whisper.</p>
+          <p class="set-hint">${esc(conf.compute?.warning || conf.compute?.mechanism || "")}</p>
+          <label for="setGpuPreference">Предпочтение видеокарты</label>
+          <select id="setGpuPreference">${[["auto","Авто"],["integrated","Встроенная"],["discrete","Дискретная"]].map(([value,label])=>`<option value="${value}" ${(conf.gpu_preference || "auto")===value?"selected":""}>${label}</option>`).join("")}</select>
+          <p id="computeAdapters" class="set-hint">Проверяем список видеокарт…</p>
+          <button type="button" class="btn-ghost" id="encoderBenchmark">Проверить скорость энкодеров</button>
+          <pre id="encoderBenchmarkResult" class="diag-out hidden" role="status"></pre>
         </div>
         <div class="form-card set-section paths-section">
           <h4>Папки сохранения</h4>
@@ -2330,6 +2378,18 @@ async function openSettings() {
     </div>`;
   $("#modal").classList.remove("hidden");
   bindYoutubeSettings();
+  api("/api/compute/adapters").then(data => {const out=$("#computeAdapters");if(out)out.textContent=data.adapters.map(item=>item.name).join(" · ") || "Список адаптеров недоступен. Возможность кодирования проверяется отдельным тестом.";}).catch(()=>{const out=$("#computeAdapters");if(out)out.textContent="Не удалось получить список адаптеров.";});
+  $("#setCpuCap")?.addEventListener("input", event => { $("#cpuCapValue").textContent = event.target.value + "%"; });
+  $("#setRenderPower")?.addEventListener("input", event => { $("#renderPowerValue").textContent = event.target.value + "%"; });
+  $("#encoderBenchmark")?.addEventListener("click", async event => {
+    const button = event.currentTarget; button.disabled = true;
+    const out = $("#encoderBenchmarkResult"); out.classList.remove("hidden"); out.textContent = "Проверяем кодировщики на тестовом видео…";
+    try { const data = await api("/api/compute/benchmark", {method:"POST"}); out.textContent = data.encoders.map(item => `${item.encoder}: ${item.working ? `${item.fps} кадров/с` : "недоступен"}`).join("\n"); }
+    catch(error) { out.textContent = error.message; }
+    finally { button.disabled = false; }
+  });
+  $("#settingsAI")?.addEventListener("click", openAISettings);
+  $("#settingsSpeech")?.addEventListener("click", openSpeechModels);
   const diagBtn = $("#setDiag");
   if (diagBtn) diagBtn.addEventListener("click", async () => {
     const out = $("#setDiagOut");
@@ -2366,10 +2426,13 @@ async function openSettings() {
           download_dir: $("#setDownloadDir").value.trim(),
           clips_dir: $("#setClipsDir").value.trim(),
           ask_folder: $("#setAskFolder").checked,
+          cpu_cap: Number($("#setCpuCap").value),
+          render_power: Number($("#setRenderPower").value),
+          gpu_preference: $("#setGpuPreference").value,
         }),
       });
       closeModal();
-      if (saved.encoder_warning) toast(saved.encoder_warning, "err");
+      if (saved.encoder_warning || saved.compute?.warning || saved.gpu_status?.warning) toast(saved.encoder_warning || saved.compute?.warning || saved.gpu_status?.warning, "err");
       else toast("Настройки сохранены");
       pollSystem();
     } catch (e) {
@@ -2778,13 +2841,14 @@ async function openComposition(projectId = null, mount = null) {
   const modal = mount || document.querySelector("#modal");
   const $ = selector => modal.querySelector(selector);
   modal.innerHTML = `<div class="modal-backdrop" data-close></div><div class="modal-panel discovery-panel">
-    <div class="modal-head"><h3>Игра, логотип и реклама</h3><button class="icon-btn" data-close aria-label="Закрыть">${ICONS.close}</button></div>
+    <div class="modal-head"><h3>Второе видео, музыка и оформление</h3><button class="icon-btn" data-close aria-label="Закрыть">${ICONS.close}</button></div>
     <div class="composition-body">
     <p class="discovery-note">Настройки применяются ко всем клипам проекта. Это формат с дополнительным видеорядом, без обещаний влияния на внимание.</p>
-    <section class="composition-section"><h4>Видео с игрой</h4>
+    <section class="composition-section"><h4>Второе видео / B-roll</h4>
     <label class="toggle"><input type="checkbox" id="gameEnabled" ${draft.game?'checked':''}><span class="track"></span><span> Добавить игровой видеоряд без звука</span></label>
     <div class="discovery-form"><label>Игра<select id="gameStyle"><option value="auto">Автовыбор: Minecraft Parkour</option><option value="minecraft parkour gameplay no commentary">Minecraft Parkour</option><option value="subway surfers gameplay no commentary">Subway Surfers</option><option value="trackmania gameplay no commentary">Trackmania</option></select></label>
-    <label>Расположение игры<select id="gamePosition"><option value="bottom">Снизу</option><option value="top">Сверху</option></select></label></div>
+    <label>Расположение видео<select id="gamePosition"><option value="bottom">Снизу</option><option value="top">Сверху</option></select></label>
+    <label>Композиция<select id="gameLayout"><option value="split60">Основное 60% / второе 40%</option><option value="split50">Split 50 / 50</option><option value="pip">PiP — окно поверх основного видео</option></select></label></div>
     <p class="discovery-note">Автовыбор предлагает Minecraft Parkour как непрерывный фон. Содержание основного ролика не анализируется. Игра повторяется до конца клипа.</p>
     <button class="btn-ghost" id="gameSearch">Подобрать игровой ролик на YouTube</button>
     <label class="btn-ghost composition-upload">Загрузить свою игру<input type="file" data-asset="game" accept="video/*"></label>
@@ -2805,19 +2869,26 @@ async function openComposition(projectId = null, mount = null) {
     <label class="btn-ghost composition-upload">Загрузить рекламное видео<input type="file" data-asset="ad" accept="video/*"></label>
     <p id="adAsset">${draft.ad?'Рекламный файл выбран':'Ролик от 1 до 120 секунд'}</p>
     <p class="discovery-note">Ищем паузу в средней части готового клипа. Если паузы нет — вставляем в середину. После рекламы видео продолжается с места остановки. Проверьте монтаж перед публикацией.</p></section>
+    <section class="composition-section"><h4>Фоновая музыка</h4>
+    <label class="toggle"><input id="musicEnabled" type="checkbox" ${draft.music?'checked':''}><span class="track"></span><span>Добавить музыку</span></label>
+    <label class="btn-ghost composition-upload">Загрузить аудио<input type="file" data-asset="music" accept="audio/*"></label>
+    <p id="musicAsset">${draft.music?'Музыка выбрана':'MP3, WAV, M4A и другие форматы FFmpeg · до 200 МБ и 1 часа'}</p>
+    <label>Громкость музыки (%)<input id="musicVolume" type="number" min="0" max="100" value="${Math.round((draft.music_volume ?? .15)*100)}"></label>
+    <label class="toggle"><input id="musicDucking" type="checkbox" ${draft.music_ducking!==false?'checked':''}><span class="track"></span><span>Приглушать музыку во время речи</span></label>
+    <p class="discovery-note">Короткая дорожка повторяется до конца клипа. Перед экспортом прослушайте баланс речи и музыки.</p></section>
     <p id="compositionStatus" role="status"></p><button class="btn-primary" id="compositionSave">${projectId?'Сохранить и пересобрать клипы':'Сохранить для нового проекта'}</button>
     </div></div>`;
   if (mount) {
     const body=modal.querySelector('.composition-body');
     modal.replaceChildren(body);
     body.querySelector(':scope > .discovery-note')?.remove();
-    const labels=['Игра','Логотип','Реклама'];
+    const labels=['Второе видео','Логотип','Реклама','Музыка'];
     body.querySelectorAll('.composition-section').forEach((section,i)=>{
       const details=document.createElement('details');
       details.className='composition-section composition-disclosure';
-      details.open=Boolean(draft[['game','logo','ad'][i]]);
+      details.open=Boolean(draft[['game','logo','ad','music'][i]]);
       const summary=document.createElement('summary');
-      summary.innerHTML=`<span class="composition-icon">${[ICONS.play,ICONS.spark,ICONS.play][i]}</span><span>${labels[i]}</span><small>${draft[['game','logo','ad'][i]]?'Включено':'Не добавлено'}</small>`;
+      summary.innerHTML=`<span class="composition-icon">${[ICONS.play,ICONS.spark,ICONS.play,ICONS.play][i]}</span><span>${labels[i]}</span><small>${draft[['game','logo','ad','music'][i]]?'Включено':'Не добавлено'}</small>`;
       section.querySelector('h4')?.remove();
       details.append(summary,...Array.from(section.childNodes));
       section.replaceWith(details);
@@ -2825,6 +2896,7 @@ async function openComposition(projectId = null, mount = null) {
     $('#compositionSave').hidden=true;
   } else modal.classList.remove('hidden');
   $('#gamePosition').value = draft.game_position || 'bottom';
+  $('#gameLayout').value = draft.game_layout || 'split60';
   $('#logoPosition').value = draft.logo_position || 'top-right';
   async function previewGame() {
     if(!draft.game) return;
@@ -2880,11 +2952,11 @@ async function openComposition(projectId = null, mount = null) {
     } catch(e) {results.textContent=e.message;} finally {searchBtn.disabled=false;}
   });
   function collectComposition(strict=false) {
-    const conf={game_position:$('#gamePosition').value,logo_position:$('#logoPosition').value,logo_size:Number($('#logoSize').value),logo_remove_background:$('#logoBackground').checked,game_start:$('#gameStart').value===''?null:Number($('#gameStart').value),game_variety:$('#gameVariety').checked};
-    for(const kind of ['game','logo','ad']) {
+    const conf={game_position:$('#gamePosition').value,game_layout:$('#gameLayout').value,music_volume:Number($('#musicVolume').value)/100,music_ducking:$('#musicDucking').checked,logo_position:$('#logoPosition').value,logo_size:Number($('#logoSize').value),logo_remove_background:$('#logoBackground').checked,game_start:$('#gameStart').value===''?null:Number($('#gameStart').value),game_variety:$('#gameVariety').checked};
+    for(const kind of ['game','logo','ad','music']) {
       if($(`#${kind}Enabled`).checked) {
         if(!draft[kind]) {
-          if(strict)throw new Error('Сначала выберите файл: '+({game:'игра',logo:'логотип',ad:'реклама'}[kind]));
+          if(strict)throw new Error('Сначала выберите файл: '+({game:'второе видео',logo:'логотип',ad:'реклама',music:'музыка'}[kind]));
         } else conf[kind]=draft[kind];
       }
     }
@@ -2893,7 +2965,7 @@ async function openComposition(projectId = null, mount = null) {
   function syncInline() {
     if(!mount)return;
     state.composition=collectComposition();
-    const kinds=['game','logo','ad'];
+    const kinds=['game','logo','ad','music'];
     mount.querySelectorAll('summary small').forEach((label,i)=>{
       const enabled=$(`#${kinds[i]}Enabled`).checked;
       label.textContent=enabled?(draft[kinds[i]]?'Включено':'Выберите файл'):'Выключено';

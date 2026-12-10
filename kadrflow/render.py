@@ -19,7 +19,9 @@ from . import reframe as _reframe
 from .reframe import crop_expressions
 from .utils import MediaError, probe, run, subprocess_kwargs
 
-ASPECTS = {"9:16": (1080, 1920), "1:1": (1080, 1080), "16:9": (1920, 1080), "4:5": (1080, 1350)}
+ASPECTS = {"9:16": (1080, 1920), "1:1": (1080, 1080), "16:9": (1920, 1080),
+           "4:5": (1080, 1350), "4:3": (1440, 1080), "21:9": (2520, 1080),
+           "3:4": (1080, 1440), "2:3": (1080, 1620)}
 
 
 _FONTS_LOGGED: List[bool] = []
@@ -164,6 +166,10 @@ def _hw_args(encoder: str, crf: int) -> List[str]:
 
     if encoder == "h264_qsv":
         return ["-c:v", encoder, "-global_quality", str(crf), "-pix_fmt", "nv12"]
+    if encoder == "h264_vulkan":
+        return ["-c:v", encoder, "-b:v", "6000k"]
+    if encoder in ("h264_mf", "libopenh264"):
+        return ["-c:v", encoder, "-b:v", "6000k", "-pix_fmt", "yuv420p"]
     return ["-c:v", "libx264", "-preset", "veryfast", "-crf", str(crf),
             "-profile:v", "high", "-pix_fmt", "yuv420p"]
 
@@ -181,6 +187,9 @@ def _hw_works(encoder: str) -> bool:
     cmd = [ffmpeg(), "-hide_banner", "-v", "error", "-f", "lavfi",
            "-i", "color=c=black:s=1080x1920:r=30:d=0.4", "-frames:v", "8",
            *_hw_args(encoder, 21), "-f", "null", "-"]
+    if encoder == "h264_vulkan":
+        cmd[1:1] = ["-init_hw_device", "vulkan=vk:0", "-filter_hw_device", "vk"]
+        cmd[cmd.index("-frames:v"):cmd.index("-frames:v")] = ["-vf", "format=nv12,hwupload"]
     ok = False
     try:
         proc = run(cmd, timeout=15)
@@ -211,8 +220,11 @@ def hw_cached() -> Optional[str]:
 def _find_hw_encoder(excluded: Tuple[str, ...] = ()) -> Optional[str]:
     """Ищет рабочий кодировщик. Вызывается под _HW_LOCK."""
     preferred = {"darwin": ["h264_videotoolbox"],
-                 "win32": ["h264_nvenc", "h264_amf", "h264_qsv"],
+                 "win32": ["h264_nvenc", "h264_amf", "h264_qsv", "h264_vulkan", "h264_mf"],
                  "linux": ["h264_nvenc", "h264_vaapi", "h264_qsv"]}.get(sys.platform, [])
+    from . import settings
+    if settings.get().get("gpu_preference") == "integrated" and "h264_qsv" in preferred:
+        preferred = ["h264_qsv"] + [name for name in preferred if name != "h264_qsv"]
     if "encoders" not in _HW_CACHE:
         try:
             proc = run([ffmpeg(), "-hide_banner", "-encoders"])
@@ -222,6 +234,31 @@ def _find_hw_encoder(excluded: Tuple[str, ...] = ()) -> Optional[str]:
     available = _HW_CACHE["encoders"]
     return next((name for name in preferred
                  if name not in excluded and name in available and _hw_works(name)), None)
+
+
+def benchmark_encoders() -> List[Dict[str, Any]]:
+    listing = run([ffmpeg(), "-hide_banner", "-encoders"], timeout=15)
+    available = (listing.stdout or "") + (listing.stderr or "")
+    names = [name for name in ("h264_videotoolbox", "h264_nvenc", "h264_amf", "h264_qsv", "h264_mf", "h264_vulkan", "libx264")
+             if name in available]
+    results = []
+    for name in names:
+        began = time.monotonic()
+        try:
+            args = _hw_args(name, 21) if name != "libx264" else _video_args(None, 21, "veryfast")
+            command = [ffmpeg(), "-v", "error"]
+            if name == "h264_vulkan":
+                command += ["-init_hw_device", "vulkan=vk:0", "-filter_hw_device", "vk"]
+            command += ["-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30:d=1"]
+            if name == "h264_vulkan":
+                command += ["-vf", "format=nv12,hwupload"]
+            proc = run(command + ["-frames:v", "30", *args, "-f", "null", "-"], timeout=30)
+            elapsed = time.monotonic()-began
+            results.append({"encoder": name, "working": proc.returncode == 0,
+                            "seconds": round(elapsed, 3), "fps": round(30/max(.001,elapsed), 1) if proc.returncode == 0 else None})
+        except (OSError, subprocess.TimeoutExpired):
+            results.append({"encoder": name, "working": False, "fps": None})
+    return results
 
 
 def reset_hw_encoder() -> None:
@@ -511,13 +548,18 @@ def render_clip(source: Path, clip_start: float, clip_end: float, out_path: Path
         if pip_mask is not None:
             built += ["-loop", "1", "-framerate", "30", "-i", str(pip_mask)]
         graph = filters
+        mapped_video = vlabel
+        if "h264_vulkan" in video_args:
+            built += ["-init_hw_device", "vulkan=vk:0", "-filter_hw_device", "vk"]
+            graph += ";[v]format=nv12,hwupload[v_gpu]"
+            mapped_video = "[v_gpu]"
         audio_map = f"0:a:{max(0, int(audio_track))}?"
         if info["has_audio"] and segments:
             # звук склеиваем в том же filter_complex, что и видео: паузы выпадают
             graph = (graph + ";" + _audio_spans_graph(segments, base, audio_track) + ";"
                      + f"[aconc]{_audio_filter()}[aout]")
             audio_map = "[aout]"
-        built += ["-filter_complex", graph, "-map", vlabel]
+        built += ["-filter_complex", graph, "-map", mapped_video]
         if info["has_audio"]:
             built += ["-map", audio_map]
             if not segments:

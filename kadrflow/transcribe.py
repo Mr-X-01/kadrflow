@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import traceback
+import wave
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -35,6 +36,7 @@ os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 _MODEL = None
 _MODEL_LONG = None
 _MODEL_LOCK = threading.Lock()
+_MODEL_REFS = {}
 ProgressCb = Optional[Callable[[float, str], None]]
 
 # --- параметры распознавания -------------------------------------------------
@@ -66,16 +68,14 @@ class NoSpeechError(TranscriptionError):
 
 def model_cached() -> bool:
     """Модель уже есть локально (внутри .app или в кэше — сеть не нужна)."""
-    if WHISPER_LOCAL_DIR and (Path(WHISPER_LOCAL_DIR) / "model.bin").is_file():
+    from . import models
+    from . import settings, whisper_cpp
+    if settings.get().get('asr_engine', 'auto') != 'faster-whisper' and whisper_cpp.binaries() and whisper_cpp.model_path(models.selected()):
         return True
     try:
-        pattern = f"models--Systran--faster-whisper-{WHISPER_MODEL}"
-        for path in MODELS_DIR.glob(pattern + "/snapshots/*/model.bin"):
-            if path.stat().st_size > 1024 * 1024:
-                return True
-    except Exception:
-        pass
-    return False
+        return models.cached(models.selected())
+    except ImportError:
+        return False
 
 
 def model_available() -> bool:
@@ -98,22 +98,25 @@ def _reset_model(long_audio: bool = False) -> None:
 def _get_model(long_audio: bool = False):
     global _MODEL, _MODEL_LONG
     with _MODEL_LOCK:
-        if long_audio and _MODEL_LONG is not None:
+        from . import models, resources
+        model_ref = models.reference()
+        identity = (model_ref, resources.whisper_threads())
+        if long_audio and _MODEL_LONG is not None and _MODEL_REFS.get(True) == identity:
             return _MODEL_LONG
-        if not long_audio and _MODEL is not None:
+        if not long_audio and _MODEL is not None and _MODEL_REFS.get(False) == identity:
             return _MODEL
         from faster_whisper import WhisperModel
 
-        local_dir = Path(WHISPER_LOCAL_DIR) if WHISPER_LOCAL_DIR else None
-        model_ref = str(local_dir) if local_dir and (local_dir / "model.bin").is_file() else WHISPER_MODEL
-        # Для длинных аудио не используем экспериментальный MPS — на нём
-        # ctranslate2 может «зависнуть» на середине многочасового файла.
+        # CTranslate2 supports CPU/CUDA; Metal uses the separate whisper.cpp backend.
         if WHISPER_DEVICE == "auto":
-            # Apple Metal доступен только на macOS; на Windows/Linux сразу CPU.
-            if long_audio or sys.platform != "darwin":
-                candidates = [("cpu", WHISPER_COMPUTE)]
-            else:
-                candidates = [("mps", "float16"), ("cpu", WHISPER_COMPUTE)]
+            import ctranslate2
+            candidates = []
+            try:
+                if ctranslate2.get_cuda_device_count() > 0:
+                    candidates.append(("cuda", "float16"))
+            except Exception:
+                pass
+            candidates.append(("cpu", WHISPER_COMPUTE))
         else:
             candidates = [(WHISPER_DEVICE, WHISPER_COMPUTE)]
         last_exc = None
@@ -131,6 +134,7 @@ def _get_model(long_audio: bool = False):
                     num_workers=1,
                 )
                 model._vc_device = device  # type: ignore[attr-defined]
+                _MODEL_REFS[long_audio] = identity
                 break
             except Exception as exc:  # noqa: BLE001
                 last_exc = exc
@@ -149,6 +153,12 @@ def _get_model(long_audio: bool = False):
         return model
 
 
+def _asr_prompt(language: Optional[str]) -> str:
+    if os.environ.get('KADRFLOW_WHISPER_PROMPT') or language == 'ru':
+        return ASR_PROMPT
+    return 'KadrFlow. Preserve the original language, punctuation, names and technical terms. Do not translate.'
+
+
 def _decode(model, audio: Path, language: Optional[str], vad: bool,
             prompt: Optional[str] = None, beam: Optional[int] = None,
             temperature=None, condition: bool = True):
@@ -165,7 +175,7 @@ def _decode(model, audio: Path, language: Optional[str], vad: bool,
         no_repeat_ngram_size=3,
         condition_on_previous_text=condition,
         prompt_reset_on_temperature=0.5,
-        initial_prompt=(prompt or ASR_PROMPT),
+        initial_prompt=(prompt or _asr_prompt(language)),
         vad_filter=vad,
         vad_parameters={"min_silence_duration_ms": 300, "speech_pad_ms": 200} if vad else None,
         word_timestamps=True,
@@ -187,7 +197,7 @@ def _decode_batched(model, audio: Path, language: Optional[str], vad: bool):
         task="transcribe",
         beam_size=BEAM_SIZE,
         condition_on_previous_text=True,
-        initial_prompt=ASR_PROMPT,
+        initial_prompt=_asr_prompt(language),
         vad_filter=vad,
         word_timestamps=True,
         batch_size=BATCH_SIZE,
@@ -259,10 +269,21 @@ def _consume(model, path: Path, language: Optional[str], use_vad: bool,
 def _transcribe_span(model, path: Path, language: Optional[str], offset: float,
                      total_duration: float, on_progress: ProgressCb, batched: bool = False):
     """Пробует с VAD, при ошибке ONNX повторяет без VAD."""
+    model = getattr(model, '_vc_cpu_fallback', None) or model
     try:
         return _consume(model, path, language, True, offset, total_duration, on_progress, batched)
     except Exception as exc:  # noqa: BLE001
         low = str(exc).lower()
+        if getattr(model, '_vc_device', '') == 'cuda' and any(word in low for word in ('cuda', 'cudnn', 'cublas', 'device memory')):
+            from faster_whisper import WhisperModel
+            from . import models, resources
+            cpu = WhisperModel(models.reference(), device='cpu', compute_type=WHISPER_COMPUTE,
+                               download_root=str(MODELS_DIR), cpu_threads=resources.whisper_threads(), num_workers=1)
+            cpu._vc_device = 'cpu'
+            model._vc_cpu_fallback = cpu
+            if on_progress:
+                on_progress(min(.99, offset/max(1,total_duration)), 'GPU распознавания недоступен · повтор на CPU')
+            return _consume(cpu, path, language, True, offset, total_duration, on_progress, False)
         if "onnxruntime" not in low and "vad" not in low and "fusedconv" not in low:
             raise
         traceback.print_exc()
@@ -380,10 +401,50 @@ def _split_audio(wav: Path, workdir: Path, chunk_seconds: int) -> tuple[List[tup
     return spans, folder
 
 
+def _detect_spoken_language(model, wav: Path, duration: float) -> Tuple[Optional[str], Optional[float]]:
+    """Probe two bounded speech excerpts so music or an intro cannot decide alone."""
+    import numpy as np
+    best = (None, None)
+    try:
+        with wave.open(str(wav), "rb") as audio:
+            rate = audio.getframerate()
+            if rate != 16000 or audio.getnchannels() != 1 or audio.getsampwidth() != 2:
+                return best
+            for position in sorted({0.0, max(0.0, duration*.5)}):
+                audio.setpos(min(audio.getnframes(), int(position*rate)))
+                samples = np.frombuffer(audio.readframes(rate*60), dtype='<i2').astype(np.float32)/32768.0
+                if len(samples) < rate:
+                    continue
+                try:
+                    lang, probability, _ = model.detect_language(audio=samples, vad_filter=True,
+                        language_detection_segments=2, language_detection_threshold=.7)
+                    if probability >= .6 and (best[1] is None or probability >= best[1]):
+                        best = (str(lang), float(probability))
+                except Exception:
+                    continue
+    except (OSError, wave.Error):
+        pass
+    return best
+
+
+def _wrong_script(segments: List[Dict[str, Any]], language: Optional[str]) -> bool:
+    import re
+    text = ' '.join(str(segment.get('text', '')) for segment in segments)
+    latin = len(re.findall('[A-Za-z]', text))
+    cyrillic = len(re.findall('[А-Яа-яЁё]', text))
+    if language == 'ru':
+        return latin > 20 and cyrillic < latin*.15
+    if language == 'en':
+        return cyrillic > 20 and latin < cyrillic*.15
+    return False
+
+
 def transcribe(media: Path, workdir: Path, language: Optional[str] = None,
                on_progress: ProgressCb = None, *, audio_track: Optional[int] = None,
                window: Optional[tuple[float, float]] = None) -> Dict[str, Any]:
     started = time.time()
+    from . import models as model_manager
+    language = None if not language or language.lower() == 'auto' else language.lower()
     if on_progress:
         on_progress(0.005, "Подготовка звука для распознавания…")
     try:
@@ -399,12 +460,30 @@ def transcribe(media: Path, workdir: Path, language: Optional[str] = None,
     # Чистим звук: убираем низкочастотный гул и шипение, выравниваем громкость.
     wav = utils.extract_asr_audio(media, workdir / "audio16k.wav",
                                   audio_track=audio_track, window=window)
+    from . import settings, whisper_cpp
+    engine = settings.get().get('asr_engine', 'auto')
+    cpp_error = None
+    cpp_ready = bool(whisper_cpp.binaries() and whisper_cpp.model_path(model_manager.selected()))
+    if engine == 'whisper.cpp' and not cpp_ready:
+        raise TranscriptionError('Установите движок и скачайте GGML-модель whisper.cpp в настройках')
+    if cpp_ready and engine != 'faster-whisper':
+        try:
+            return whisper_cpp.transcribe(wav, model_manager.selected(), duration, language, on_progress)
+        except utils.MediaError as exc:
+            cpp_error = str(exc)
+            print(f'[whisper] {cpp_error}; fallback faster-whisper', file=sys.stderr, flush=True)
     chunk_seconds = max(120, int(os.environ.get("KADRFLOW_WHISPER_CHUNK", "600")))
     trigger = max(chunk_seconds, int(os.environ.get("KADRFLOW_WHISPER_CHUNK_MIN", "1800")))
     long_audio = duration > trigger
     batched = (duration >= BATCH_MIN_SECONDS
                and os.environ.get("KADRFLOW_WHISPER_BATCH", "1").strip() not in ("0", "false", "no", "off"))
     model = _get_model(long_audio=long_audio)
+    detected_language = language
+    language_probability = None
+    if not language and hasattr(model, 'detect_language'):
+        detected_language, language_probability = _detect_spoken_language(model, wav, duration)
+    if detected_language:
+        print(f'[whisper] язык: {detected_language} ({language_probability or 1.0:.2f})', file=sys.stderr, flush=True)
     spans: List[tuple[Path, float, float]] = [(wav, 0.0, duration)]
     chunks_folder: Optional[Path] = None
     if duration > trigger:
@@ -413,8 +492,7 @@ def transcribe(media: Path, workdir: Path, language: Optional[str] = None,
             spans = split
 
     out: List[Dict[str, Any]] = []
-    detected_language = language
-    language_probability = None
+    script_retries = 0
     for index, (path, offset, length) in enumerate(spans):
         if not path.exists():
             traceback.print_exc()
@@ -436,6 +514,16 @@ def transcribe(media: Path, workdir: Path, language: Optional[str] = None,
                                 f"Часть {index + 1} зависла · пропускаю")
                 continue
             part, tinfo = result
+            expected_language = detected_language or getattr(tinfo, 'language', None)
+            if _wrong_script(part, expected_language):
+                try:
+                    retry, retry_info = _transcribe_span(model, path, expected_language, offset,
+                                                         duration, on_progress, False)
+                    script_retries += 1
+                    if retry and not _wrong_script(retry, expected_language):
+                        part, tinfo = retry, retry_info
+                except Exception:
+                    pass
             out.extend(part)
             if not detected_language and getattr(tinfo, "language", None):
                 detected_language = tinfo.language
@@ -471,12 +559,14 @@ def transcribe(media: Path, workdir: Path, language: Optional[str] = None,
         "language": (detected_language or language or "ru"),
         "duration": duration,
         "segments": out,
-        "engine": f"whisper-{WHISPER_MODEL}",
+        "engine": f"whisper-{model_manager.selected()}",
         "took": round(time.time() - started, 1),
         "quality": {
             "confidence": confidence,
             "weak_segments": weak,
             "rechecked": fixed,
             "language_probability": language_probability,
+            "script_retries": script_retries,
+            "cpp_fallback": cpp_error,
         },
     }

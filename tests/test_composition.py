@@ -7,7 +7,92 @@ from PIL import Image
 from kadrflow import composition as c, utils
 
 
+def video(path, color, duration, audio=False):
+    args = ['-f', 'lavfi', '-i', f'color=c={color}:s=320x568:r=30:d={duration}']
+    if audio:
+        args += ['-f', 'lavfi', '-i', f'sine=frequency=440:duration={duration}']
+    c.encode(args + ['-t', str(duration)], path)
+
+
 class CompositionTests(unittest.TestCase):
+    def test_audio_only_file_can_be_uploaded_as_music(self):
+        import asyncio, io, wave
+        from fastapi import UploadFile
+        from kadrflow import main
+        raw=io.BytesIO()
+        with wave.open(raw,'wb') as out:
+            out.setnchannels(1);out.setsampwidth(2);out.setframerate(16000)
+            out.writeframes(b'\0\0'*32000)
+        with TemporaryDirectory() as tmp, patch.object(c,'ASSETS',Path(tmp)):
+            result=asyncio.run(main.upload_composition(kind='music',file=UploadFile(filename='music.wav',file=io.BytesIO(raw.getvalue()))))
+            self.assertTrue(result['id'].endswith('.m4a'))
+            self.assertTrue(utils.audio_tracks(c.asset(result['id'])))
+    def test_speed_keeps_audio_and_changes_duration(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'speed.mp4'
+            video(path, 'red', 3, True)
+            c.retime(path, 1.5)
+            info = utils.probe(path)
+            self.assertTrue(info['has_audio'])
+            self.assertAlmostEqual(info['duration'], 2, delta=.2)
+
+    def test_speed_and_ad_are_reflected_in_srt(self):
+        from kadrflow import pipeline
+        clip = {'start': 10, 'end': 16, 'words': [
+            {'start': 10, 'end': 11, 'word': 'До'},
+            {'start': 14, 'end': 15, 'word': 'После'}],
+            'settings': {'speed': 1.5, 'rendered_spans': [],
+                         'composition_info': {'ad_at': 3, 'ad_duration': 3}}}
+        srt = pipeline.clip_srt(clip)
+        self.assertIn('00:00:04,667', srt)
+        self.assertIn('После', srt)
+
+    def test_split50_and_pip_keep_canvas_and_audio(self):
+        with TemporaryDirectory() as tmp, patch.object(c, 'ASSETS', Path(tmp)):
+            root = Path(tmp)
+            game = root / ('e'*32 + '.mp4')
+            video(game, 'blue', 2, False)
+            for layout in ('split50', 'pip'):
+                out = root / (layout + '.mp4')
+                video(out, 'red', 2, True)
+                c.apply(out, {'game': game.name, 'game_layout': layout}, canvas=(320, 568))
+                info = utils.probe(out)
+                self.assertEqual((info['width'], info['height']), (320, 568))
+                self.assertTrue(info['has_audio'])
+                self.assertAlmostEqual(info['duration'], 2, delta=.2)
+
+    def test_music_ducking_reduces_music_during_speech(self):
+        import wave
+        import numpy as np
+        sr = 16000
+        with TemporaryDirectory() as tmp, patch.object(c, 'ASSETS', Path(tmp)):
+            root = Path(tmp)
+            times = np.arange(sr * 4) / sr
+            def wav(path, samples):
+                with wave.open(str(path), 'wb') as out:
+                    out.setnchannels(1); out.setsampwidth(2); out.setframerate(sr)
+                    out.writeframes((samples * 32767).astype('<i2').tobytes())
+            speech = root / 'speech.wav'
+            wav(speech, .3 * np.sin(2*np.pi*400*times) * ((times >= 1) & (times < 3)))
+            music_wav = root / 'music.wav'
+            wav(music_wav, .3 * np.sin(2*np.pi*1200*times))
+            music = root / ('f'*32 + '.m4a')
+            utils.run([c.ffmpeg(), '-y', '-v', 'error', '-i', str(music_wav), '-c:a', 'aac', str(music)])
+            levels = []
+            for ducking in (False, True):
+                out = root / f'mix{ducking}.mp4'
+                proc = utils.run([c.ffmpeg(), '-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=black:s=160x240:r=20:d=4',
+                                 '-i', str(speech), '-c:v', 'libx264', '-c:a', 'aac', '-shortest', str(out)])
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                c.apply(out, {'music': music.name, 'music_volume': .5, 'music_ducking': ducking})
+                info = utils.probe(out)
+                self.assertAlmostEqual(info['duration'], 4, delta=.2)
+                signal = utils.read_audio_mono(out)[int(sr*1.5):int(sr*2.5)]
+                spectrum = np.abs(np.fft.rfft(signal))
+                freq = np.fft.rfftfreq(len(signal), 1/sr)
+                levels.append(float(spectrum[(freq > 1150) & (freq < 1250)].sum()))
+            self.assertLess(levels[1], levels[0] * .8)
+
     def test_varied_segments_are_stable_and_stay_inside_gameplay(self):
         segments=[c.choose_game_segment(30,180,40,i) for i in range(10)]
         self.assertEqual(len({round(start,3) for start,_ in segments}),10)

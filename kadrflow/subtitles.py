@@ -131,6 +131,18 @@ FONTS: Dict[str, Dict[str, Any]] = {
         "label": "Underdog", "family": "Underdog",
         "file": "Underdog-Regular.ttf", "cap": 0.710, "avg": 0.943,
     },
+    "geologica": {
+        "label": "Geologica Bold", "family": "Geologica Bold",
+        "file": "Geologica-Bold.ttf", "cap": 0.700, "avg": 1.087,
+    },
+    "plexcond": {
+        "label": "IBM Plex Sans Condensed (латиница)", "family": "IBM Plex Sans Condensed SemiBold",
+        "file": "IBMPlexSansCondensed-SemiBold.ttf", "cap": 0.698, "avg": 1.050,
+    },
+    "rubikmono": {
+        "label": "Rubik Mono One", "family": "Rubik Mono One",
+        "file": "RubikMonoOne-Regular.ttf", "cap": 0.700, "avg": 1.488,
+    },
 }
 
 POSITIONS = ("bottom", "middle", "top")
@@ -341,6 +353,9 @@ def to_srt(words: List[Dict[str, Any]], start: float, end: float,
     for w in words or []:
         if float(w.get("end", 0)) <= start or float(w.get("start", 0)) >= end:
             continue
+        if current and float(w.get("start", 0)) - float(current[-1].get("end", 0)) > .6:
+            cues.append(current)
+            current = []
         current.append(w)
         text = " ".join(x["word"] for x in current)
         if len(current) >= max_words or text.rstrip().endswith((".", "!", "?", "…")):
