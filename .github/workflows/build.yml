@@ -80,7 +80,17 @@ jobs:
           "VULKAN_SDK=$sdkRoot" >> $env:GITHUB_ENV
           (Split-Path $compiler.FullName) >> $env:GITHUB_PATH
 
+      - uses: actions/cache@v4
+        id: speech-cache
+        with:
+          path: |
+            build/whisper-source
+            build/whisper-bundle
+            build/ggml-models
+          key: speech-${{ runner.os }}-x64-${{ hashFiles('tools/build_whisper_cpp.py') }}
+
       - name: Build native speech (Vulkan and CPU)
+        if: steps.speech-cache.outputs.cache-hit != 'true'
         run: python tools/build_whisper_cpp.py
 
       - name: Native speech integration test
@@ -204,7 +214,17 @@ jobs:
           actual=$(shasum -a 256 build/whisper-small/model.bin | cut -d ' ' -f 1)
           test "$actual" = "$expected"
 
+      - uses: actions/cache@v4
+        id: speech-cache
+        with:
+          path: |
+            build/whisper-source
+            build/whisper-bundle
+            build/ggml-models
+          key: speech-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('tools/build_whisper_cpp.py') }}
+
       - name: Build native speech (Metal on Apple Silicon)
+        if: steps.speech-cache.outputs.cache-hit != 'true'
         run: .venv/bin/python tools/build_whisper_cpp.py
 
       - name: Native speech integration test

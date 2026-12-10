@@ -247,4 +247,4 @@ def transcribe(wav: Path, name: str, duration: float, language: str | None = Non
         raise utils.MediaError('whisper.cpp не нашёл речи')
     return {'language': language or (max(languages,key=languages.get) if languages else 'auto'),
             'duration': duration, 'segments': segments, 'engine': f'whisper.cpp-{name}',
-            'took': round(time.monotonic()-started, 1), 'quality': {'devices': sorted(devices)}}
+            'took': round(time.monotonic()-started, 1), 'quality': {'requested_devices': sorted(devices)}}

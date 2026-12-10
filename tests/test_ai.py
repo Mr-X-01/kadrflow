@@ -205,3 +205,26 @@ class AssistantActionsTest(unittest.TestCase):
             assistant.undo(assistant.UndoIn(token=result["undo_token"]))
         self.assertEqual(settings.get()["cpu_cap"], original["cpu_cap"])
         self.assertEqual(settings.get()["render_power"], original["render_power"])
+
+    def test_old_clip_undo_restores_default_speed(self):
+        clip = db.add_clip(self.project["id"], 0, 0, 20, 1, "Title", "Hook", "Caption", [], {}, "ready")
+        def finish(cid, payload):
+            db.update_clip(cid, settings=db.get_clip(cid)["settings"] | payload)
+            return True
+        with mock.patch.object(assistant.jobs, "submit_rerender", side_effect=finish) as submit:
+            result = assistant.apply(assistant.ApplyIn(actions=[
+                {"type":"rerender_clip", "clip_id":clip["id"], "values":{"speed":1.25}}]))
+            assistant.undo(assistant.UndoIn(token=result["undo_token"]))
+        self.assertEqual(submit.call_args.args[1], {"speed":1.0})
+        self.assertEqual(db.get_clip(clip["id"])["settings"]["speed"], 1.0)
+
+    def test_clip_undo_preserves_newer_manual_edit(self):
+        clip = db.add_clip(self.project["id"], 0, 0, 20, 1, "Title", "Hook", "Caption", [], {}, "ready")
+        with mock.patch.object(assistant.jobs, "submit_rerender", return_value=True):
+            result = assistant.apply(assistant.ApplyIn(actions=[
+                {"type":"rerender_clip", "clip_id":clip["id"], "values":{"speed":1.25}}]))
+        db.update_clip(clip["id"], settings={"speed":1.5})
+        from fastapi import HTTPException
+        with self.assertRaises(HTTPException):
+            assistant.undo(assistant.UndoIn(token=result["undo_token"]))
+        self.assertEqual(db.get_clip(clip["id"])["settings"]["speed"], 1.5)

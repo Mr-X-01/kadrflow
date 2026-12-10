@@ -178,6 +178,11 @@ PROJECT_FIELDS = {"aspect", "mode", "cut_pauses", "sub_size", "accent", "subtitl
 CLIP_FIELDS = {"start", "end", "title", "hook", "caption", "aspect", "mode", "cut_pauses", "sub_size", "accent", "subtitles", "show_hook", "speed"}
 
 
+def _clip_values(clip: dict, fields) -> dict:
+    return {key: clip[key] if key in clip else clip.get("settings", {}).get(key, pipeline.DEFAULT_OPTIONS.get(key))
+            for key in fields}
+
+
 def validate_action(action: Any) -> dict:
     if not isinstance(action, dict):
         raise ValueError("Неверное действие помощника")
@@ -253,11 +258,11 @@ def apply(body: ApplyIn):
                     clip = db.get_clip(action["clip_id"])
                     if jobs.is_running(clip["project_id"]):
                         raise ValueError("Дождитесь завершения обработки проекта")
-                    before = {key: clip[key] if key in clip else clip.get("settings", {}).get(key)
-                              for key in action["values"]}
+                    before = _clip_values(clip, action["values"])
                     if not jobs.submit_rerender(clip["id"], action["values"]):
                         raise ValueError("Клип уже обрабатывается")
-                    undo.append({"type": kind, "clip_id": clip["id"], "values": before})
+                    undo.append({"type": kind, "clip_id": clip["id"], "values": before,
+                                 "expected": action["values"]})
                 else:
                     project = db.create_project(action["url"], pipeline.normalize_options(action["options"]))
                     jobs.submit_project(project["id"])
@@ -299,6 +304,8 @@ def undo(body: UndoIn):
                 clip = db.get_clip(action["clip_id"])
                 if not clip or jobs.is_running(clip["project_id"]):
                     raise HTTPException(409, "Дождитесь завершения пересборки")
+                if _clip_values(clip, action["expected"]) != action["expected"]:
+                    raise HTTPException(409, "Клип уже изменён; отмена недоступна")
             if action["type"] == "set_settings" and any(settings.get()[key] != value for key,value in action["expected"].items()):
                 raise HTTPException(409, "Настройки вычислений уже изменены вручную")
         for action in reversed(record["actions"]):
@@ -366,7 +373,7 @@ def agent(body: ChatIn):
                         previous["values"] = record["values"] | previous["values"]
                     if "expected" in record:
                         previous["expected"] = (previous["expected"] | record["expected"]
-                                                if record["type"] == "set_settings" else record["expected"])
+                                                if record["type"] in ("set_settings", "rerender_clip") else record["expected"])
             combined = secrets.token_urlsafe(24)
             _UNDO[combined] = {"expires": time.time() + 3600, "actions": compact}
     return {"reply": last_reply, "steps": steps, "undo_token": combined, "engine": engine, "actions": []}
