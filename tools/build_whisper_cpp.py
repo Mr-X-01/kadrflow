@@ -15,6 +15,27 @@ def run(*args):
     subprocess.run([str(arg) for arg in args], check=True, cwd=ROOT)
 
 
+def vulkan_components(sdk: Path):
+    """Recent SDK tool archives omit headers/import libs; build matching official components."""
+    prefix = ROOT/"build"/"vulkan-components"
+    for name, revision in (("Vulkan-Headers","6802bb4733b63ed5efd3adb308a6c885ef180ea1"),
+                           ("Vulkan-Loader","fa218055ff4948b159f31d43f800c808a13d51df")):
+        source = ROOT/"build"/name
+        build = ROOT/"build"/(name+"-build")
+        if not source.exists():
+            run("git","clone","--depth","1","--branch","vulkan-sdk-1.4.363.0",
+                f"https://github.com/KhronosGroup/{name}.git",source)
+        actual = subprocess.check_output(["git","-C",str(source),"rev-parse","HEAD"],text=True).strip()
+        if actual != revision:
+            raise SystemExit("Unexpected Vulkan component revision: "+name)
+        run("cmake","-S",source,"-B",build,"-A","x64",f"-DCMAKE_INSTALL_PREFIX={prefix}",
+            f"-DCMAKE_PREFIX_PATH={prefix}","-DBUILD_TESTS=OFF","-DLOADER_CODEGEN=OFF","-DBUILD_WERROR=OFF")
+        if name == "Vulkan-Loader":
+            run("cmake","--build",build,"--config","Release","--target","vulkan","--parallel","3")
+        run("cmake","--install",build,"--config","Release")
+    return prefix
+
+
 def main():
     if not SOURCE.exists():
         run("git", "clone", "--depth", "1", "--branch", "v1.9.6",
@@ -39,6 +60,10 @@ def main():
                 headers = list(sdk.rglob("vulkan.h"))
                 libraries = [path for path in sdk.rglob("vulkan-1.lib") if '32' not in path.parent.name and 'x86' not in str(path.parent).lower()]
                 compilers = [path for path in sdk.rglob("glslc.exe") if '32' not in path.parent.name]
+                if compilers and (not headers or not libraries):
+                    components = vulkan_components(sdk)
+                    headers = list(components.rglob("vulkan.h"))
+                    libraries = list(components.rglob("vulkan-1.lib"))
                 if not headers or not libraries or not compilers:
                     raise SystemExit(f"Incomplete Vulkan SDK: headers={headers}, libraries={libraries}, compilers={compilers}")
                 config += [f"-DVulkan_INCLUDE_DIR={headers[0].parent.parent}",
@@ -56,6 +81,17 @@ def main():
         shutil.copy2(matches[0], destination/name)
         for dll in matches[0].parent.glob("*.dll"):
             shutil.copy2(dll, destination/dll.name)
+        if flavor == "vulkan":
+            component_root = ROOT/"build"/"vulkan-components"
+            for dll in component_root.rglob("vulkan-1.dll"):
+                shutil.copy2(dll,destination/dll.name)
+            for name in ("Vulkan-Headers","Vulkan-Loader"):
+                source = ROOT/"build"/name
+                for license_file in source.glob("LICENSE*"):
+                    if license_file.is_file():
+                        shutil.copy2(license_file,destination/(name+"-"+license_file.name))
+                    elif license_file.is_dir():
+                        shutil.copytree(license_file,destination/(name+"-"+license_file.name),dirs_exist_ok=True)
         if sys.platform == "darwin":
             run("codesign", "--force", "--sign", "-", destination/name)
     shutil.copy2(SOURCE/"LICENSE", ROOT/"build"/"whisper-bundle"/"LICENSE")
