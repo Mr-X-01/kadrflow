@@ -55,6 +55,16 @@ class AIConfigTest(unittest.TestCase):
                 ai.save({"provider": "openai", "base_url": "https://api.openai.com/v1", "key": "secret"})
         self.assertFalse(self.file.exists())
 
+    def test_malformed_config_can_be_repaired_in_settings(self):
+        for data in ([], {"provider": []}, {"providers": []},
+                     {"providers": {"local": []}},
+                     {"providers": {"local": {"base_url": [], "model": 17}}}):
+            with self.subTest(data=data):
+                self.file.write_text(json.dumps(data), encoding="utf-8")
+                self.assertEqual(ai.config()["provider"], "local")
+                repaired = ai.save({"provider": "local", "model": "my-model"})
+                self.assertEqual(repaired["model"], "my-model")
+
 
 class LocalProtocolTest(unittest.TestCase):
     def test_models_and_chat_use_openai_compatible_protocol(self):
@@ -180,3 +190,18 @@ class AssistantActionsTest(unittest.TestCase):
         self.assertEqual(len(result["steps"]), 6)
         assistant.undo(assistant.UndoIn(token=result["undo_token"]))
         self.assertEqual(db.get_project(pid)["options"]["sub_size"], self.project["options"]["sub_size"])
+
+    def test_agent_undo_restores_fields_changed_in_different_steps(self):
+        original = settings.get()
+        answers = [{"reply": "edit", "engine": "test-model", "actions": [
+            {"type": "set_settings", "values": values}]} for values in (
+                {"cpu_cap": 40}, {"render_power": 50}, {"cpu_cap": 60})]
+        answers.append({"reply": "done", "engine": "test-model", "actions": []})
+        with mock.patch.object(assistant, "chat", side_effect=answers), \
+             mock.patch.object(assistant, "_apply_settings", side_effect=settings.update):
+            result = assistant.agent(assistant.ChatIn(message="test"))
+            self.assertEqual(settings.get()["cpu_cap"], 60)
+            self.assertEqual(settings.get()["render_power"], 50)
+            assistant.undo(assistant.UndoIn(token=result["undo_token"]))
+        self.assertEqual(settings.get()["cpu_cap"], original["cpu_cap"])
+        self.assertEqual(settings.get()["render_power"], original["render_power"])

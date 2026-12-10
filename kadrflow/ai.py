@@ -30,7 +30,7 @@ class AIError(ValueError):
     pass
 
 
-def config(provider_override: str | None = None) -> dict:
+def _read_config() -> dict:
     with LOCK:
         try:
             data = json.loads(FILE.read_text(encoding="utf-8"))
@@ -38,6 +38,18 @@ def config(provider_override: str | None = None) -> dict:
             data = {}
     if not isinstance(data, dict):
         data = {}
+    providers = data.get("providers")
+    data["providers"] = {key: {field: value for field, value in saved.items()
+                              if field in ("base_url", "model") and isinstance(value, str)}
+                         for key, saved in providers.items()
+                         if key in PROVIDERS and isinstance(saved, dict)} if isinstance(providers, dict) else {}
+    if not isinstance(data.get("provider"), str):
+        data["provider"] = "local"
+    return data
+
+
+def config(provider_override: str | None = None) -> dict:
+    data = _read_config()
     provider = provider_override or data.get("provider", "local")
     if provider not in PROVIDERS:
         provider = "local"
@@ -91,10 +103,7 @@ def save(patch: dict) -> dict:
         provider = patch.get("provider", previous["provider"])
         if provider not in PROVIDERS:
             raise AIError("Неизвестный ИИ-провайдер")
-        try:
-            all_data = json.loads(FILE.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            all_data = {}
+        all_data = _read_config()
         providers = all_data.get("providers", {})
         old = providers.get(provider, {})
         conf = {"provider": provider,

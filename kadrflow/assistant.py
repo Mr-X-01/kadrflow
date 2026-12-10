@@ -360,7 +360,13 @@ def agent(body: ChatIn):
                 if previous is None:
                     compact.append(record)
                 else:
-                    previous["expected"] = record.get("expected")
+                    if record["type"] in ("set_settings", "rerender_clip"):
+                        # Keep the first value of every field, including fields first
+                        # touched in a later agent step.
+                        previous["values"] = record["values"] | previous["values"]
+                    if "expected" in record:
+                        previous["expected"] = (previous["expected"] | record["expected"]
+                                                if record["type"] == "set_settings" else record["expected"])
             combined = secrets.token_urlsafe(24)
             _UNDO[combined] = {"expires": time.time() + 3600, "actions": compact}
     return {"reply": last_reply, "steps": steps, "undo_token": combined, "engine": engine, "actions": []}

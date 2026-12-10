@@ -12,6 +12,7 @@ KadrFlow использует следующие открытые компоне
 | ffmpeg (imageio-ffmpeg build) | рендер, склейка, ASS | LGPL/GPL (сборка включает libx264 — GPL) |
 | faster-whisper / CTranslate2 | распознавание речи | MIT |
 | whisper.cpp / GGML | нативное распознавание Metal/Vulkan/CPU | MIT, полный текст в assets/licenses/whisper-cpp-LICENSE |
+| Vulkan-Loader / Vulkan-Headers / SPIRV-Headers | нативная Windows-сборка Vulkan | Apache-2.0 / MIT, тексты из закреплённых исходников включаются в комплект движка |
 | Whisper GGML models | модели нативного распознавания | MIT, полный текст в assets/licenses/whisper-model-LICENSE |
 | Whisper Small (Systran/faster-whisper-small) | модель речи | MIT |
 | OpenCV + YuNet | поиск лиц | Apache-2.0 / MIT |
