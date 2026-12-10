@@ -22,6 +22,11 @@ DEFAULTS: Dict[str, Any] = {
     "download_dir": "",
     "clips_dir": "",
     "ask_folder": True,
+    "cpu_cap": 100,
+    "gpu_preference": "auto",
+    "asr_model": "small",
+    "asr_engine": "auto",
+    "render_power": 100,
 }
 _LOCK = threading.Lock()
 
@@ -73,5 +78,15 @@ def update(patch: Dict[str, Any]) -> Dict[str, Any]:
                 data[key] = value
         if "ask_folder" in patch:
             data["ask_folder"] = bool(patch["ask_folder"])
+        if "cpu_cap" in patch:
+            data["cpu_cap"] = max(20, min(100, int(patch["cpu_cap"])))
+        if "render_power" in patch:
+            data["render_power"] = max(25, min(100, int(patch["render_power"])))
+        if patch.get("gpu_preference") in ("auto", "integrated", "discrete"):
+            data["gpu_preference"] = patch["gpu_preference"]
+        if patch.get("asr_model") in ("tiny", "base", "small", "medium", "large-v3", "large-v3-turbo"):
+            data["asr_model"] = patch["asr_model"]
+        if patch.get("asr_engine") in ("auto", "faster-whisper", "whisper.cpp"):
+            data["asr_engine"] = patch["asr_engine"]
         _save(data)
     return get()

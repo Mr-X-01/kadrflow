@@ -1,0 +1,11 @@
+.ai-panel .modal-body > label,
+.ai-panel .set-section > label:not(.toggle) { display: block; margin-top: 12px; margin-bottom: 6px; }
+.ai-panel input:not([type=checkbox]), .ai-panel select, .ai-panel textarea {
+  display: block; width: 100%; box-sizing: border-box; padding: 10px 12px;
+  color: inherit; background: rgba(0,0,0,.18); border: 1px solid rgba(255,255,255,.16);
+  border-radius: 10px; font: inherit;
+}
+.ai-panel textarea { min-height: 100px; resize: vertical; }
+.ai-panel #assistantHistory { margin: 14px 0; line-height: 1.65; }
+.ai-panel #assistantActions li { margin-bottom: 8px; overflow-wrap: anywhere; }
+.ai-panel .modal-foot { flex-wrap: wrap; }

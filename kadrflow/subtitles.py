@@ -341,6 +341,9 @@ def to_srt(words: List[Dict[str, Any]], start: float, end: float,
     for w in words or []:
         if float(w.get("end", 0)) <= start or float(w.get("start", 0)) >= end:
             continue
+        if current and float(w.get("start", 0)) - float(current[-1].get("end", 0)) > .6:
+            cues.append(current)
+            current = []
         current.append(w)
         text = " ".join(x["word"] for x in current)
         if len(current) >= max_words or text.rstrip().endswith((".", "!", "?", "…")):

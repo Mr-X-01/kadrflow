@@ -1,6 +1,7 @@
 """Optional game split screen, interruption ad and watermark for rendered clips."""
 from __future__ import annotations
 import re
+import math
 import uuid
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,7 +11,7 @@ from . import utils
 ASSETS = DATA_DIR / 'composition'
 
 def asset(asset_id: str) -> Path:
-    if not re.fullmatch(r'[a-f0-9]{32}\.(png|mp4)', asset_id):
+    if not re.fullmatch(r'[a-f0-9]{32}\.(png|mp4|m4a)', asset_id):
         raise ValueError('Неверный файл композиции')
     path = ASSETS / asset_id
     if not path.is_file():
@@ -20,10 +21,10 @@ def asset(asset_id: str) -> Path:
 
 def validate(conf: dict) -> dict:
     out = {}
-    for key in ('game', 'logo', 'ad'):
+    for key in ('game', 'logo', 'ad', 'music'):
         if conf.get(key):
             path = asset(str(conf[key]))
-            if path.suffix != ('.png' if key == 'logo' else '.mp4'):
+            if path.suffix != ({'logo': '.png', 'music': '.m4a'}.get(key, '.mp4')):
                 raise ValueError('Неверный тип файла')
             out[key] = path.name
     out['game_position'] = conf.get('game_position', 'bottom')
@@ -34,6 +35,15 @@ def validate(conf: dict) -> dict:
     out['logo_remove_background'] = bool(conf.get('logo_remove_background', False))
     out['game_variety'] = bool(conf.get('game_variety', True))
     out['game_start'] = max(0., float(conf['game_start'])) if conf.get('game_start') is not None else None
+    out['game_layout'] = conf.get('game_layout', 'split60')
+    if out['game_layout'] not in ('split60', 'split50', 'pip'):
+        raise ValueError('Неизвестный режим второго видео')
+    out['music_volume'] = float(conf.get('music_volume', 0.15))
+    if not math.isfinite(out['music_volume']) or not 0 <= out['music_volume'] <= 1:
+        raise ValueError('Громкость музыки должна быть от 0 до 1')
+    out['music_ducking'] = bool(conf.get('music_ducking', True))
+    if out['game_start'] is not None and not math.isfinite(out['game_start']):
+        raise ValueError('Неверное начало второго видео')
     return out
 
 
@@ -59,7 +69,7 @@ def ad_point(path: Path, duration: float) -> tuple[float, str]:
 def apply(path: Path, raw: dict, canvas: tuple[int, int] | None = None,
           main_prepared: bool = False, variation: int = 0) -> dict:
     conf = validate(raw)
-    if not any(conf.get(k) for k in ('game','logo','ad')):
+    if not any(conf.get(k) for k in ('game','logo','ad','music')):
         return {}
     report = {}
     info = utils.probe(path)
@@ -69,7 +79,8 @@ def apply(path: Path, raw: dict, canvas: tuple[int, int] | None = None,
         work = Path(tmp)
         current = path
         if conf.get('game'):
-            half = info['height'] if main_prepared else int(h*.60)//2*2
+            share = .50 if conf['game_layout'] == 'split50' else .60
+            half = info['height'] if main_prepared else int(h*share)//2*2
             main = f'[0:v]scale={w}:{half}:force_original_aspect_ratio=increase,crop={w}:{half},setsar=1,fps=30[m]'
             game_path=asset(conf['game'])
             auto_start,auto_length=gameplay_window(game_path)
@@ -84,8 +95,16 @@ def apply(path: Path, raw: dict, canvas: tuple[int, int] | None = None,
             game = f'[1:v]crop=iw:trunc(ih*0.92/2)*2:0:trunc(ih*0.02/2)*2,scale={w}:{h-half}:force_original_aspect_ratio=increase,crop={w}:{h-half},setsar=1,fps=30[g]'
             order = '[g][m]' if conf['game_position']=='top' else '[m][g]'
             target = work/'game.mp4'
+            filters = f'{main};{game};{order}vstack=inputs=2[v]'
+            if conf['game_layout'] == 'pip':
+                inset_w, inset_h = max(2, int(w*.32)//2*2), max(2, int(h*.32)//2*2)
+                y = '24' if conf['game_position'] == 'top' else 'H-h-24'
+                filters = (f'[0:v]scale={w}:{h},setsar=1[m];'
+                           f'[1:v]scale={inset_w}:{inset_h}:force_original_aspect_ratio=decrease,'
+                           f'pad={inset_w}:{inset_h}:(ow-iw)/2:(oh-ih)/2,setsar=1[g];'
+                           f'[m][g]overlay=W-w-24:{y}:shortest=1[v]')
             encode(['-i',str(current),'-stream_loop','-1','-i',str(loop_path),
-                    '-filter_complex',f'{main};{game};{order}vstack=inputs=2[v]',
+                    '-filter_complex',filters,
                     '-map','[v]','-map','0:a?','-t',str(duration)],target)
             current = target
         if conf.get('ad'):
@@ -106,8 +125,49 @@ def apply(path: Path, raw: dict, canvas: tuple[int, int] | None = None,
             target = work/'logo.mp4'
             encode(['-i',str(current),'-i',str(prepared_logo),'-filter_complex',f'[1:v]scale={size}:-1[l];[0:v][l]overlay={x}:{y}:format=auto[v]', '-map','[v]','-map','0:a?'],target)
             current = target
+        if conf.get('music'):
+            current_info = utils.probe(current)
+            final_duration = float(current_info['duration'])
+            volume = conf['music_volume']
+            music = f'[1:a]aresample=48000,volume={volume},afade=t=out:st={max(0,final_duration-.8)}:d=0.8[bed]'
+            if current_info['has_audio']:
+                if conf['music_ducking']:
+                    graph = music + ';[0:a]asplit=2[voice][side];[bed][side]sidechaincompress=threshold=0.02:ratio=8:attack=20:release=350[duck];[voice][duck]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:latency=1[a]'
+                else:
+                    graph = music + ';[0:a][bed]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95:latency=1[a]'
+            else:
+                graph = music + ';[bed]anull[a]'
+            target = work/'music.mp4'
+            result = utils.run([ffmpeg(), '-y', '-v', 'error', '-i', str(current),
+                '-stream_loop', '-1', '-i', str(asset(conf['music'])), '-filter_complex', graph,
+                '-map', '0:v:0', '-map', '[a]', '-c:v', 'copy', '-c:a', 'aac',
+                '-t', str(final_duration), '-movflags', '+faststart', str(target)], timeout=1800)
+            if result.returncode:
+                raise utils.MediaError('Не удалось добавить музыку: ' + (result.stderr or '')[-500:])
+            current = target
+            report.update({'music_volume': volume, 'music_ducking': conf['music_ducking']})
         current.replace(path)
     return report
+
+
+def retime(path: Path, speed: float) -> None:
+    """Speed the complete rendered timeline, including burned subtitles, without pitch shift."""
+    if not math.isfinite(speed) or not .8 <= speed <= 1.5:
+        raise ValueError('Скорость должна быть от 0.8 до 1.5')
+    if speed == 1:
+        return
+    has_audio = utils.probe(path)['has_audio']
+    with TemporaryDirectory(prefix='vc-speed-', dir=str(path.parent)) as tmp:
+        output = Path(tmp) / 'speed.mp4'
+        graph = f'[0:v]setpts=(PTS-STARTPTS)/{speed}[v]'
+        if has_audio:
+            graph += f';[0:a]atempo={speed},asetpts=PTS-STARTPTS[a]'
+        args = ['-i', str(path), '-filter_complex', graph, '-map', '[v]']
+        if has_audio:
+            args += ['-map', '[a]']
+        args += ['-r', '30']
+        encode(args, output)
+        output.replace(path)
 
 
 def gameplay_window(path: Path) -> tuple[float, float]:
