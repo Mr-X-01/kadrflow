@@ -40,3 +40,17 @@ powershell -ExecutionPolicy Bypass -File build_windows.ps1
 
 Данные настольной сборки: `%APPDATA%\KadrFlow`; скачанные клипы по умолчанию:
 `%USERPROFILE%\Downloads\KadrFlow`.
+
+## Нативный движок из исходников
+
+Готовый установщик уже содержит движок. Для собственной сборки с whisper.cpp
+перед PyInstaller выполните `python tools/build_whisper_cpp.py` в окружении
+с зависимостями проекта. Нужны Git, CMake, Visual Studio Build Tools с C++ x64
+и официальный Vulkan SDK с `glslc.exe`; переменная `VULKAN_SDK` указывает на SDK.
+Скрипт собирает закреплённые версии whisper.cpp, Vulkan-Loader, Vulkan-Headers
+и SPIRV-Headers, скачивает GGML Small с проверкой SHA256. Проверка речи:
+`python tools/whisper_cpp_smoke.py`. После упаковки:
+`python tools/check_speech_bundle.py dist/KadrFlow`.
+
+Обычный `build_windows.ps1` без этого шага создаёт вариант с faster-whisper.
+Полный порядок для установщиков записан в `.github/workflows/build.yml`.

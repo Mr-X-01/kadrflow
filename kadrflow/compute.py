@@ -1,6 +1,7 @@
 """CPU limits and GPU preferences with explicit enforcement status."""
 from __future__ import annotations
 
+import atexit
 import ctypes
 import json
 import os
@@ -14,7 +15,16 @@ _LOCK = threading.RLock()
 _JOB = None
 _CAP = 100
 _THREAD = None
+_STOP = threading.Event()
 _STATUS = {"cpu_cap": 100, "enforced": False, "mechanism": "none", "warning": ""}
+
+
+@atexit.register
+def _shutdown_limiter() -> None:
+    # Let the worker's finally block resume every child before normal shutdown.
+    _STOP.set()
+    if _THREAD is not None and _THREAD.is_alive():
+        _THREAD.join(timeout=2)
 
 
 def status() -> dict:
@@ -75,10 +85,10 @@ def _child_limiter() -> None:
     root = psutil.Process()
     previous = {}
     last_sample = time.monotonic()
-    while True:
+    while not _STOP.is_set():
         cap = _CAP
         if cap >= 100:
-            time.sleep(.2)
+            _STOP.wait(.2)
             previous = {}
             continue
         began = time.monotonic()
@@ -108,7 +118,7 @@ def _child_limiter() -> None:
                             proc.suspend(); suspended.append(proc)
                         except psutil.Error:
                             pass
-                    time.sleep(rest)
+                    _STOP.wait(rest)
             finally:
                 for proc in suspended:
                     try:
@@ -119,7 +129,7 @@ def _child_limiter() -> None:
             previous = {key: value for key, value in previous.items() if key in active}
         except psutil.Error:
             pass
-        time.sleep(max(.02, .1 - (time.monotonic()-began)))
+        _STOP.wait(max(.02, .1 - (time.monotonic()-began)))
 
 
 def apply_gpu() -> dict:

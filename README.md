@@ -70,6 +70,8 @@ Split 50/50 и PiP со вторым видео, музыка с приглуш�
 - **Распознавание речи:** выбор и скачивание Tiny/Base/Small/Medium/Large-v3/Turbo,
   faster-whisper CPU/CUDA или whisper.cpp Metal/Vulkan/CPU. Small-модели включены
   в сборки. Нативный GPU при ошибке повторяет распознавание на CPU.
+- **Шрифты:** добавлены Geologica Bold, IBM Plex Sans Condensed SemiBold
+  (для латиницы) и Rubik Mono One; всего 27 встроенных вариантов и загрузка своих.
 
 ### Источник и поиск
 

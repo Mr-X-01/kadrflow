@@ -18,3 +18,9 @@ Metal используется на Apple Silicon, CPU — на Intel. Допо�
 ```
 
 Диагностический журнал находится в `~/Library/Application Support/KadrFlow/app.log`.
+
+Для собственной сборки с нативным движком установите зависимости проекта, CMake
+и Xcode Command Line Tools, выполните `python tools/build_whisper_cpp.py`, затем
+`python tools/whisper_cpp_smoke.py` и `bash build_app.sh`. Скрипт выбирает Metal
+на arm64 и CPU на x86_64; скачанная GGML Small проверяется SHA256. После сборки
+`python tools/check_speech_bundle.py dist/KadrFlow.app` проверяет комплект.

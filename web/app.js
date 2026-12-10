@@ -61,6 +61,9 @@ const BUNDLED_FONT_OPTIONS = [
   { key: "robotocond", label: "Roboto Condensed", group: "База" },
   { key: "lato", label: "Lato Black", group: "База" },
   { key: "ptsans", label: "PT Sans Narrow", group: "Узкие" },
+  { key: "geologica", label: "Geologica Bold", group: "База" },
+  { key: "plexcond", label: "IBM Plex Sans Condensed (латиница)", group: "Узкие" },
+  { key: "rubikmono", label: "Rubik Mono One", group: "Акцентные" },
   { key: "oswald", label: "Oswald", group: "Узкие" },
   { key: "rubik", label: "Rubik ExtraBold", group: "Плотные" },
   { key: "exo2", label: "Exo 2", group: "Плотные" },
@@ -95,6 +98,9 @@ function fontOptionsHTML(selected) {
 
 const BUNDLED_FONT_CSS = {
   montserrat: "VCMontserrat",
+  geologica: "VCGeologica",
+  plexcond: "VCPlexCond",
+  rubikmono: "VCRubikMono",
   russo: "VCRusso",
   ptsans: "VCPTSans",
   lato: "VCLato",

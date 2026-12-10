@@ -52,6 +52,9 @@
 @font-face { font-family: "VCRuslan"; src: url("/fonts/RuslanDisplay-Regular.ttf"); }
 @font-face { font-family: "VCStalinist"; src: url("/fonts/StalinistOne-Regular.ttf"); }
 @font-face { font-family: "VCUnderdog"; src: url("/fonts/Underdog-Regular.ttf"); }
+@font-face { font-family: "VCGeologica"; src: url("/fonts/Geologica-Bold.ttf"); }
+@font-face { font-family: "VCPlexCond"; src: url("/fonts/IBMPlexSansCondensed-SemiBold.ttf"); }
+@font-face { font-family: "VCRubikMono"; src: url("/fonts/RubikMonoOne-Regular.ttf"); }
 
 * { box-sizing: border-box; }
 
