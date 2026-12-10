@@ -46,7 +46,12 @@ class BinDirTest(_TempData):
         bin_dir.mkdir(parents=True, exist_ok=True)
         name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
         broken = bin_dir / name
-        broken.symlink_to(bin_dir / "нет-такого-файла")
+        try:
+            broken.symlink_to(bin_dir / "нет-такого-файла")
+        except OSError as exc:
+            if os.name == "nt" and exc.winerror == 1314:
+                self.skipTest("Windows не разрешает создание symlink этому пользователю")
+            raise
         self.assertFalse(config._runs(broken))
 
         config.ffmpeg_bin_dir()

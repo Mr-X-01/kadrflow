@@ -563,7 +563,14 @@ def download_file(url: str, dest_dir: Path, progress: ProgressCb = None) -> Dict
             "height": None}
 
 
-def fetch_subtitles(url: str, dest_dir: Path, browser: Optional[str] = None) -> Optional[str]:
+def subtitle_language(path: Path) -> Optional[str]:
+    """Language written by yt-dlp into subs.<language>.vtt."""
+    match = re.fullmatch(r"subs\.([a-zA-Z]{2,3}(?:-[a-zA-Z0-9]+)*)\.vtt", path.name)
+    return match.group(1).lower() if match else None
+
+
+def fetch_subtitles(url: str, dest_dir: Path, browser: Optional[str] = None,
+                    language: Optional[str] = None) -> Optional[str]:
     """Пробует скачать готовые субтитры (ru/en) — резервный путь без Whisper."""
     import yt_dlp
 
@@ -572,7 +579,7 @@ def fetch_subtitles(url: str, dest_dir: Path, browser: Optional[str] = None) -> 
         "skip_download": True,
         "writesubtitles": True,
         "writeautomaticsub": True,
-        "subtitleslangs": ["ru", "en"],
+        "subtitleslangs": [language] if language else ["ru", "en"],
         "subtitlesformat": "vtt",
         "outtmpl": str(dest_dir / "subs.%(ext)s"),
         "quiet": True,
@@ -593,14 +600,19 @@ def fetch_subtitles(url: str, dest_dir: Path, browser: Optional[str] = None) -> 
             # yt-dlp writes language codes into the filename (subs.ru.vtt).
             # Lexical order would choose English before Russian.
             def priority(path: Path) -> tuple[int, str]:
-                language = path.name.removeprefix("subs.").removesuffix(".vtt").lower()
-                if language == "ru" or language.startswith("ru-"):
+                code = subtitle_language(path) or ""
+                preferred = (language or "ru").lower()
+                if code == preferred or code.startswith(preferred + "-"):
                     return (0, path.name)
-                if language == "en" or language.startswith("en-"):
+                if code == "en" or code.startswith("en-"):
                     return (1, path.name)
                 return (2, path.name)
 
-            return str(min(files, key=priority))
+            if language:
+                files = [p for p in files if (subtitle_language(p) or "").split("-")[0]
+                         == language.lower().split("-")[0]]
+            if files:
+                return str(min(files, key=priority))
     return None
 
 

@@ -285,15 +285,21 @@ def energy_curve(media: Path, hop: float = 0.25, *,
     try:
         import numpy as np
 
-        audio = utils.read_audio_mono(media, audio_track=audio_track)
         sr = 16000
         n = max(1, int(hop * sr))
-        frames = len(audio) // n
-        if frames == 0:
+        pending = np.empty(0, dtype=np.float32)
+        levels = []
+        for audio in utils.iter_audio_mono(media, audio_track=audio_track):
+            audio = np.concatenate((pending, audio))
+            frames = len(audio) // n
+            if frames:
+                trimmed = audio[:frames * n].reshape(frames, n)
+                rms = np.sqrt(np.mean(trimmed ** 2, axis=1) + 1e-12)
+                levels.append(20 * np.log10(np.maximum(rms, 1e-6)))
+            pending = audio[frames * n:].copy()
+        if not levels:
             return [], -60.0
-        trimmed = audio[: frames * n].reshape(frames, n)
-        rms = np.sqrt(np.mean(trimmed ** 2, axis=1) + 1e-12)
-        db = 20 * np.log10(np.maximum(rms, 1e-6))
+        db = np.concatenate(levels)
         return [float(x) for x in db], float(np.mean(db))
     except Exception:
         return [], -30.0
@@ -948,12 +954,25 @@ def audio_reactions(media: Path, *, audio_track: Optional[int] = None) -> Dict[s
     """Смех и аплодисменты в дорожке: отрезки {start, end, score}."""
     empty: Dict[str, List[Dict[str, float]]] = {"laughter": [], "applause": []}
     try:
-        audio = utils.read_audio_mono(Path(media), _SR, audio_track=audio_track)
+        import numpy as np
+
+        pending = np.empty(0, dtype=np.float32)
+        blocks = []
+        for audio in utils.iter_audio_mono(Path(media), _SR, audio_track=audio_track):
+            audio = np.concatenate((pending, audio))
+            block = _frame_features(audio)
+            if block:
+                blocks.append(block)
+                pending = audio[len(block["rms"]) * _HOP:].copy()
+            else:
+                pending = audio.copy()
     except Exception:  # noqa: BLE001 — нет звука/файла: реакций просто нет
         return empty
-    features = _frame_features(audio)
-    if not features:
+    if not blocks:
         return empty
+    features = {key: np.concatenate([block[key] for block in blocks])
+                for key in ("rms", "flatness", "high_ratio", "zcr")}
+    features["sec_per_frame"] = _HOP / _SR
     return {"laughter": _reaction_segments(features, "laughter"),
             "applause": _reaction_segments(features, "applause")}
 
