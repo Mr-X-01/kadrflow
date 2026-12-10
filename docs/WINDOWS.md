@@ -54,3 +54,9 @@ powershell -ExecutionPolicy Bypass -File build_windows.ps1
 
 Обычный `build_windows.ps1` без этого шага создаёт вариант с faster-whisper.
 Полный порядок для установщиков записан в `.github/workflows/build.yml`.
+
+Для полного комплекта YouTube перед PyInstaller также выполните
+`python tools/build_youtube_bundle.py` и `python tools/youtube_bundle_smoke.py`.
+Скрипт скачивает закреплённый Node.js с проверкой SHA256 и собирает локальный
+PO-провайдер из закреплённого коммита и npm-lockfile. Node/npm нужны только
+внутри подготовленного комплекта; пользователю установщика ставить их отдельно не нужно.

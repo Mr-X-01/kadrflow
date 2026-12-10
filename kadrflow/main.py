@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import importlib.util
 import math
 import shutil
 import sys
@@ -235,6 +236,8 @@ def health() -> Dict[str, Any]:
         "ffprobe": probe,
         "whisper": transcribe.model_available(),
         "model": transcribe.model_cached(),
+        "youtube_runtime": bool(os.environ.get("KADRFLOW_NODE") and os.environ.get("KADRFLOW_POT_URL")),
+        "youtube_ejs": importlib.util.find_spec("yt_dlp_ejs") is not None,
         # диагностика рендера: только из кэша, чтобы не тормозить интерфейс
         # пробным кадром GPU (на Windows без NVENC это секунды ожидания)
         "hw": render.hw_cached(),

@@ -432,10 +432,10 @@ def start_pot_provider(data_dir: Path, vendor: Path, log) -> "subprocess.Popen |
         if IS_WINDOWS:
             extra["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
         proc = subprocess.Popen(
-            [str(node), str(server), "--port", str(port)],
+            [str(node), str(server), "--port", str(port), "--host", "127.0.0.1"],
             cwd=str(vendor / "pot"), env=env, stdout=log, stderr=log, **extra,
         )
-        deadline = time.time() + 20
+        deadline = time.time() + 60
         while time.time() < deadline:
             try:
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/ping", timeout=1) as resp:

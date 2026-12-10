@@ -8,7 +8,9 @@ KadrFlow использует следующие открытые компоне
 | Python 3.12 | среда выполнения | PSF License |
 | FastAPI / Uvicorn | локальный HTTP API | MIT / BSD |
 | yt-dlp | скачивание видео | Unlicense |
-| bgutil-ytdlp-pot-provider | локальная генерация PO-token | MIT |
+| bgutil-ytdlp-pot-provider 2.0.2 | локальная генерация PO-token | GPL-3.0-only; assets/licenses/bgutil-GPL3, исходники/lockfile в комплекте pot |
+| Node.js 24.24.0 и npm-пакеты провайдера | локальная среда YouTube | MIT и лицензии зависимостей; Node-LICENSE и лицензии пакетов в vendor.tar.gz |
+| yt-dlp-ejs | решение JS-задач YouTube | Unlicense / MIT / ISC |
 | ffmpeg (imageio-ffmpeg build) | рендер, склейка, ASS | LGPL/GPL (сборка включает libx264 — GPL) |
 | faster-whisper / CTranslate2 | распознавание речи | MIT |
 | whisper.cpp / GGML | нативное распознавание Metal/Vulkan/CPU | MIT, полный текст в assets/licenses/whisper-cpp-LICENSE |

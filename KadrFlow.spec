@@ -33,8 +33,7 @@ IS_WIN = sys.platform.startswith("win")
 datas = [("web", "web"), ("assets", "assets"),
          ("NOTICE.md", "."), ("THIRD_PARTY_NOTICES.md", ".")]
 
-# Node + PO-провайдер для HD с YouTube. На Windows архив собирается отдельно,
-# без него приложение работает, но YouTube может ограничиться 360p.
+# Node + PO-провайдер собираются tools/build_youtube_bundle.py на каждой платформе.
 vendor = Path("desktop/vendor.tar.gz")
 if vendor.is_file():
     datas.append((str(vendor), "bundle"))
@@ -102,7 +101,7 @@ if IS_WIN:
         "pythonnet",
     ]
 
-for package in ("ctranslate2", "faster_whisper", "tokenizers", "onnxruntime", "av",
+for package in ("ctranslate2", "faster_whisper", "tokenizers", "onnxruntime", "av", "yt_dlp_ejs",
                 "huggingface_hub", "imageio_ffmpeg", "cv2", "googleapiclient", "keyring"):
     pkg_datas, pkg_binaries, pkg_hidden = collect_all(package)
     datas += pkg_datas

@@ -36,6 +36,23 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements-desktop.txt pyinstaller
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.24.0"
+
+      - uses: actions/cache@v4
+        id: youtube-cache
+        with:
+          path: desktop/vendor.tar.gz
+          key: youtube-${{ runner.os }}-x64-${{ hashFiles('tools/build_youtube_bundle.py') }}
+
+      - name: Bundle local YouTube runtime
+        if: steps.youtube-cache.outputs.cache-hit != 'true'
+        run: python tools/build_youtube_bundle.py
+
+      - name: Test local YouTube runtime
+        run: python tools/youtube_bundle_smoke.py
+
       - name: Download Whisper model
         shell: pwsh
         run: |
@@ -113,7 +130,7 @@ jobs:
           try {
             $base = "http://127.0.0.1:8799"
             $ok = $false
-            for ($i = 0; $i -lt 80; $i++) {
+            for ($i = 0; $i -lt 240; $i++) {
               Start-Sleep -Milliseconds 500
               try {
                 $r = Invoke-WebRequest -UseBasicParsing "$base/api/health" -TimeoutSec 2
@@ -121,6 +138,8 @@ jobs:
               } catch { }
             }
             if (-not $ok) { throw "Приложение не ответило на /api/health" }
+            $health = Invoke-RestMethod "$base/api/health" -TimeoutSec 5
+            if (-not $health.youtube_runtime -or -not $health.youtube_ejs) { throw "YouTube runtime missing from packaged app" }
 
             # /api/system читает PDH-счётчики GPU. Раньше этот путь не проверялся
             # на реальной Windows — именно здесь мог падать процесс мониторинга.
@@ -214,6 +233,23 @@ jobs:
           actual=$(shasum -a 256 build/whisper-small/model.bin | cut -d ' ' -f 1)
           test "$actual" = "$expected"
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.24.0"
+
+      - uses: actions/cache@v4
+        id: youtube-cache
+        with:
+          path: desktop/vendor.tar.gz
+          key: youtube-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('tools/build_youtube_bundle.py') }}
+
+      - name: Bundle local YouTube runtime
+        if: steps.youtube-cache.outputs.cache-hit != 'true'
+        run: .venv/bin/python tools/build_youtube_bundle.py
+
+      - name: Test local YouTube runtime
+        run: .venv/bin/python tools/youtube_bundle_smoke.py
+
       - uses: actions/cache@v4
         id: speech-cache
         with:
@@ -257,7 +293,7 @@ jobs:
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true; cat "$RUNNER_TEMP/kadrflow.log"' EXIT
           ready=0
-          for _ in {1..80}; do
+          for _ in {1..240}; do
             if curl -fsS http://127.0.0.1:8799/api/health -o "$RUNNER_TEMP/health.json"; then
               ready=1
               break
@@ -266,7 +302,7 @@ jobs:
           done
           test "$ready" -eq 1
           export EXPECTED_VERSION=$(.venv/bin/python tools/version.py)
-          .venv/bin/python -c 'import json,os; data=json.load(open(os.environ["RUNNER_TEMP"] + "/health.json")); assert data["ok"] and data["version"] == os.environ["EXPECTED_VERSION"], data'
+          .venv/bin/python -c 'import json,os; data=json.load(open(os.environ["RUNNER_TEMP"] + "/health.json")); assert data["ok"] and data["version"] == os.environ["EXPECTED_VERSION"] and data["youtube_runtime"] and data["youtube_ejs"], data'
 
       - name: Package macOS app
         run: |

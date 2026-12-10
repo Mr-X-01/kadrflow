@@ -24,3 +24,7 @@ Metal используется на Apple Silicon, CPU — на Intel. Допо�
 `python tools/whisper_cpp_smoke.py` и `bash build_app.sh`. Скрипт выбирает Metal
 на arm64 и CPU на x86_64; скачанная GGML Small проверяется SHA256. После сборки
 `python tools/check_speech_bundle.py dist/KadrFlow.app` проверяет комплект.
+
+Перед упаковкой полного комплекта YouTube также выполните
+`python tools/build_youtube_bundle.py` и `python tools/youtube_bundle_smoke.py`.
+Node.js, локальный PO-провайдер и JS-solver включаются в приложение под его архитектуру.
