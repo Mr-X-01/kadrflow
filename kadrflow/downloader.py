@@ -73,7 +73,7 @@ def _fmt_err(exc: Exception) -> str:
                 "Нажмите «Повторить обработку»; если не помогает — включите cookies из браузера.")
     if "requested format is not available" in low:
         return ("Источник не отдал выбранное качество. Перезапустите загрузку — "
-                "Вайралкат подберёт формат заново.")
+                "KadrFlow подберёт формат заново.")
     if "no video formats found" in low:
         return "Источник не отдал ни одного видеоформата. Попробуйте другую ссылку или файл."
     if "private" in low:
@@ -99,7 +99,7 @@ def _cookie_opts(browser: Optional[str]) -> Dict[str, Any]:
     return {"cookiesfrombrowser": (browser, None, None, None)}
 
 
-def ytdlp_ffmpeg(opts: Dict[str, Any]) -> Dict[str, Any]:
+def ytdlp_ffmpeg(opts: Dict[str, Any], *, source_url: str | None = None) -> Dict[str, Any]:
     """Готовит окружение yt-dlp к работе с нашим ffmpeg и возвращает opts.
 
     Две ловушки, из-за которых падало «ffmpeg is not installed» на частичном
@@ -114,6 +114,19 @@ def ytdlp_ffmpeg(opts: Dict[str, Any]) -> Dict[str, Any]:
     ensure_path()
     bin_dir = str(ffmpeg_bin_dir())
     opts["ffmpeg_location"] = bin_dir
+    if source_url and "proxy" not in opts:
+        # Python reads the Windows/macOS system proxy; FFmpeg only sees an
+        # explicitly passed proxy/environment. Keep both network paths aligned.
+        from urllib.parse import urlsplit
+        from urllib.request import getproxies, proxy_bypass
+        try:
+            target = urlsplit(source_url)
+            if target.hostname and not proxy_bypass(target.hostname):
+                proxy = getproxies().get(target.scheme)
+                if proxy and urlsplit(proxy).scheme == "http":
+                    opts["proxy"] = proxy
+        except (OSError, ValueError):
+            pass
     try:
         from yt_dlp.postprocessor.ffmpeg import FFmpegPostProcessor
 
@@ -254,7 +267,7 @@ def _attempt(url: str, dest_dir: Path, fmt: str, clients: Optional[List[str]],
     if node and is_youtube(url):
         opts["js_runtimes"] = {"node": {"path": node}}
     opts.update(_cookie_opts(browser))
-    ytdlp_ffmpeg(opts)
+    ytdlp_ffmpeg(opts, source_url=url)
 
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=True)
@@ -837,7 +850,7 @@ def download_audio(url: str, dest_dir: Path, progress: ProgressCb = None,
         if os.environ.get("KADRFLOW_NODE"):
             opts["js_runtimes"] = {"node": {"path": os.environ["KADRFLOW_NODE"]}}
     opts.update(_cookie_opts(browser))
-    ytdlp_ffmpeg(opts)
+    ytdlp_ffmpeg(opts, source_url=url)
     info = None
     for reconnect in range(2):
         try:
@@ -961,6 +974,9 @@ def download_section(url: str, dest_dir: Path, start: float, end: float,
     # из-за этого первый клип был хороший, а остальные мыльные.
     attempts: List[tuple] = []
     if is_youtube(url):
+        # Match metadata probing first: current yt-dlp defaults may work while
+        # explicitly pinned mweb/android/tv clients reject the same video.
+        attempts.append(("HD · авто", fmt, None, _pot_enabled()))
         if _pot_enabled():
             attempts.append(("HD · PO-token", fmt,
                              {"player_client": ["mweb", "web"], "fetch_pot": ["always"]}, True))
@@ -994,12 +1010,13 @@ def download_section(url: str, dest_dir: Path, start: float, end: float,
         }
         if clients:
             opts["extractor_args"] = {"youtube": clients}
-            if use_pot:
-                opts["extractor_args"]["youtubepot-bgutilhttp"] = {
-                    "base_url": [os.environ["KADRFLOW_POT_URL"]]}
-                opts["js_runtimes"] = {"node": {"path": os.environ["KADRFLOW_NODE"]}}
+        if use_pot:
+            opts.setdefault("extractor_args", {})["youtubepot-bgutilhttp"] = {
+                "base_url": [os.environ["KADRFLOW_POT_URL"]]}
+        if is_youtube(url) and os.environ.get("KADRFLOW_NODE"):
+            opts["js_runtimes"] = {"node": {"path": os.environ["KADRFLOW_NODE"]}}
         opts.update(_cookie_opts(browser))
-        ytdlp_ffmpeg(opts)
+        ytdlp_ffmpeg(opts, source_url=url)
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 ydl.extract_info(url, download=True)

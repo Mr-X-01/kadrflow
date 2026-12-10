@@ -275,7 +275,7 @@ jobs:
       - name: Audio, subtitles and render regression tests
         run: >-
           .venv/bin/python -m unittest tests.test_audio_streaming
-          tests.test_subtitles tests.test_render_watchdog tests.test_analyze
+          tests.test_subtitles tests.test_ytdlp_ffmpeg tests.test_render_watchdog tests.test_analyze
           tests.test_reactions tests.test_render tests.test_cut_pauses tests.test_ai
           tests.test_models_compute tests.test_composition tests.test_whisper_cpp -v
 
