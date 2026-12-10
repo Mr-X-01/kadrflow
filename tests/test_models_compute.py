@@ -72,6 +72,16 @@ class ComputeTest(unittest.TestCase):
 
 
 class SpokenLanguageTest(unittest.TestCase):
+    def test_cuda_inference_failure_retries_cpu(self):
+        gpu=SimpleNamespace(_vc_device='cuda')
+        cpu=SimpleNamespace(_vc_device='cpu')
+        expected=([{'text':'speech'}],SimpleNamespace(language='en'))
+        with mock.patch.object(transcribe,'_consume',side_effect=[RuntimeError('cuDNN CUDA unavailable'),expected]) as consume, \
+             mock.patch('faster_whisper.WhisperModel',return_value=cpu):
+            result=transcribe._transcribe_span(gpu,Path('audio.wav'),'en',0,10,None)
+        self.assertEqual(result,expected)
+        self.assertIs(gpu._vc_cpu_fallback,cpu)
+        self.assertIs(consume.call_args.args[0],cpu)
     def test_detection_uses_two_bounded_speech_excerpts(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'audio.wav'

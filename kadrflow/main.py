@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import math
 import shutil
 import sys
 import uuid
@@ -81,8 +82,8 @@ class ClipEdit(BaseModel):
     sub_free: Optional[List[float]] = None
     text: Optional[str] = None
     audio_track: Optional[int] = Field(None, ge=0)
-    start: Optional[float] = None
-    end: Optional[float] = None
+    start: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
+    end: Optional[float] = Field(None, ge=0, allow_inf_nan=False)
     hook: Optional[str] = None
     title: Optional[str] = None
     caption: Optional[str] = None
@@ -173,6 +174,8 @@ def _clean_clip_edit(body: ClipEdit) -> Dict[str, Any]:
     if data.get("sub_free"):
         try:
             x, y = (float(v) for v in data["sub_free"][:2])
+            if not math.isfinite(x) or not math.isfinite(y):
+                raise ValueError()
         except (TypeError, ValueError):
             raise HTTPException(400, "Неверная позиция субтитров") from None
         data["sub_free"] = [min(1.0, max(0.0, x)), min(1.0, max(0.0, y))]

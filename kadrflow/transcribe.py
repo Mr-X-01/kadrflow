@@ -269,10 +269,21 @@ def _consume(model, path: Path, language: Optional[str], use_vad: bool,
 def _transcribe_span(model, path: Path, language: Optional[str], offset: float,
                      total_duration: float, on_progress: ProgressCb, batched: bool = False):
     """Пробует с VAD, при ошибке ONNX повторяет без VAD."""
+    model = getattr(model, '_vc_cpu_fallback', None) or model
     try:
         return _consume(model, path, language, True, offset, total_duration, on_progress, batched)
     except Exception as exc:  # noqa: BLE001
         low = str(exc).lower()
+        if getattr(model, '_vc_device', '') == 'cuda' and any(word in low for word in ('cuda', 'cudnn', 'cublas', 'device memory')):
+            from faster_whisper import WhisperModel
+            from . import models, resources
+            cpu = WhisperModel(models.reference(), device='cpu', compute_type=WHISPER_COMPUTE,
+                               download_root=str(MODELS_DIR), cpu_threads=resources.whisper_threads(), num_workers=1)
+            cpu._vc_device = 'cpu'
+            model._vc_cpu_fallback = cpu
+            if on_progress:
+                on_progress(min(.99, offset/max(1,total_duration)), 'GPU распознавания недоступен · повтор на CPU')
+            return _consume(cpu, path, language, True, offset, total_duration, on_progress, False)
         if "onnxruntime" not in low and "vad" not in low and "fusedconv" not in low:
             raise
         traceback.print_exc()
