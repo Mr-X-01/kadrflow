@@ -58,12 +58,36 @@ jobs:
           tests.test_analyze tests.test_render tests.test_cut_pauses
           tests.test_reactions tests.test_ytdlp_ffmpeg tests.test_diagnostics
           tests.test_monitor tests.test_subtitles tests.test_audio_streaming
-          tests.test_render_watchdog tests.test_ai tests.test_models_compute tests.test_composition -v
+          tests.test_render_watchdog tests.test_ai tests.test_models_compute tests.test_composition tests.test_whisper_cpp -v
 
       - name: Full suite
         run: python -m unittest discover -s tests -t . -v
 
+      - name: Prepare official Vulkan SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $installer = Join-Path $env:RUNNER_TEMP "vulkan-sdk.exe"
+          $sdk = Join-Path $env:RUNNER_TEMP "vulkan-sdk"
+          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/1.4.363.1/windows/vulkan_sdk.exe?Human=true" -OutFile $installer
+          $signature = Get-AuthenticodeSignature $installer
+          if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Subject -notmatch "LunarG") { throw "Invalid Vulkan SDK signature" }
+          & 7z x $installer "-o$sdk" -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "Vulkan SDK extraction failed" }
+          $compiler = Get-ChildItem $sdk -Recurse -Filter glslc.exe | Select-Object -First 1
+          if (-not $compiler) { throw "Vulkan shader compiler missing" }
+          $sdkRoot = Split-Path (Split-Path $compiler.FullName)
+          "VULKAN_SDK=$sdkRoot" >> $env:GITHUB_ENV
+          (Split-Path $compiler.FullName) >> $env:GITHUB_PATH
+
+      - name: Build native speech (Vulkan and CPU)
+        run: python tools/build_whisper_cpp.py
+
+      - name: Native speech integration test
+        run: python tools/whisper_cpp_smoke.py
+
       - name: Build
+        # Native speech tools are compiled on the runner and included in the installer.
         run: pyinstaller KadrFlow.spec --noconfirm --clean
 
       - name: Smoke test (headless HTTP)
@@ -177,6 +201,12 @@ jobs:
           actual=$(shasum -a 256 build/whisper-small/model.bin | cut -d ' ' -f 1)
           test "$actual" = "$expected"
 
+      - name: Build native speech (Metal on Apple Silicon)
+        run: .venv/bin/python tools/build_whisper_cpp.py
+
+      - name: Native speech integration test
+        run: .venv/bin/python tools/whisper_cpp_smoke.py
+
       - name: Build and sign app
         run: bash build_app.sh
 
@@ -185,7 +215,7 @@ jobs:
           .venv/bin/python -m unittest tests.test_audio_streaming
           tests.test_subtitles tests.test_render_watchdog tests.test_analyze
           tests.test_reactions tests.test_render tests.test_cut_pauses tests.test_ai
-          tests.test_models_compute tests.test_composition -v
+          tests.test_models_compute tests.test_composition tests.test_whisper_cpp -v
 
       - name: Smoke test (headless HTTP)
         shell: bash

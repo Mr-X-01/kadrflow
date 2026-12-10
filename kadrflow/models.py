@@ -57,10 +57,14 @@ def cached(name: str) -> bool:
 
 @router.get("")
 def catalog():
+    from . import whisper_cpp
     with _LOCK:
         states = dict(_STATE)
     return {"selected": selected(), "engine": settings.get().get("asr_engine", "auto"),
+            "cpp_available": bool(whisper_cpp.binaries()),
             "models": [{"name": name, "cached": cached(name),
+                        "cpp_cached": whisper_cpp.model_path(name) is not None,
+                        "cpp_status": states.get("cpp:"+name, {}),
                         **states.get(name, {})} for name in NAMES]}
 
 
@@ -108,7 +112,49 @@ def select(body: ModelIn):
     from . import db, jobs
     if any(jobs.is_running(project["id"]) for project in db.list_projects(100)):
         raise HTTPException(409, "Дождитесь завершения обработки перед сменой модели")
-    if not cached(body.name):
+    from . import whisper_cpp
+    if not cached(body.name) and not (whisper_cpp.binaries() and whisper_cpp.model_path(body.name)):
         raise HTTPException(400, "Сначала скачайте модель")
     settings.update({"asr_model": body.name})
     return {"selected": selected(), "environment_override": bool(os.environ.get("KADRFLOW_WHISPER"))}
+
+
+@router.post("/download-cpp")
+def download_cpp(body: ModelIn):
+    if body.name not in NAMES:
+        raise HTTPException(400, "Неизвестная модель")
+    def work():
+        from . import whisper_cpp
+        try:
+            with _LOCK:
+                _STATE["cpp:"+body.name] = {"status": "downloading"}
+            whisper_cpp.download_model(body.name)
+            with _LOCK:
+                _STATE["cpp:"+body.name] = {"status": "ready"}
+        except Exception:
+            with _LOCK:
+                _STATE["cpp:"+body.name] = {"status": "error", "error": "Не удалось скачать или проверить GGML-модель"}
+    with _LOCK:
+        key = "cpp:"+body.name
+        if _STATE.get(key, {}).get("status") in ("queued", "downloading"):
+            return {"status": "queued"}
+        _STATE[key] = {"status": "queued"}
+        _POOL.submit(work)
+    return {"status": "queued"}
+
+
+class EngineIn(BaseModel):
+    engine: str
+
+
+@router.post("/engine")
+def select_engine(body: EngineIn):
+    if body.engine not in ("auto", "faster-whisper", "whisper.cpp"):
+        raise HTTPException(400, "Неизвестный движок")
+    from . import db, jobs, whisper_cpp
+    if any(jobs.is_running(project["id"]) for project in db.list_projects(100)):
+        raise HTTPException(409, "Дождитесь завершения обработки")
+    if body.engine == "whisper.cpp" and not whisper_cpp.binaries():
+        raise HTTPException(400, "В этой сборке нет whisper.cpp")
+    settings.update({"asr_engine": body.engine})
+    return {"engine": body.engine}

@@ -54,6 +54,19 @@ if (built_model / "model.bin").is_file():
     datas.append((str(built_model), "models/whisper-small"))
 
 binaries = []
+native_bundle = Path("build/whisper-bundle")
+if native_bundle.is_dir():
+    for native_file in native_bundle.rglob("*"):
+        if native_file.is_file():
+            destination = str(Path("whisper") / native_file.relative_to(native_bundle).parent)
+            if native_file.suffix.lower() in (".exe", ".dll", ".dylib") or native_file.name == "whisper-cli":
+                binaries.append((str(native_file), destination))
+            else:
+                datas.append((str(native_file), destination))
+ggml_models = Path("build/ggml-models")
+if ggml_models.is_dir():
+    for model in ggml_models.glob("*.bin"):
+        datas.append((str(model), "models/whisper-cpp"))
 if IS_WIN:
     # Python.Runtime.dll (netfx) ищет python3XX.dll рядом с собой — кладём копию.
     _py_dll = Path(sys.base_prefix) / f"python{sys.version_info[0]}{sys.version_info[1]}.dll"
@@ -150,7 +163,7 @@ if IS_MAC:
             "CFBundleDisplayName": "KadrFlow",
             "CFBundleShortVersionString": _APP_VERSION,
             "CFBundleVersion": _APP_VERSION,
-            "LSMinimumSystemVersion": "11.0",
+            "LSMinimumSystemVersion": "13.0",
             "NSHighResolutionCapable": True,
             "NSRequiresAquaSystemAppearance": False,
             "LSApplicationCategoryType": "public.app-category.video",

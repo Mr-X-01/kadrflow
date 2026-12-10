@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import os
 import sys
 import threading
@@ -146,3 +147,24 @@ def apply_gpu() -> dict:
     else:
         result["warning"] = "Предпочтение меняет порядок доступных энкодеров; выбор физического адаптера выполняет драйвер"
     return result
+
+
+def adapters() -> list[dict]:
+    from . import utils
+    try:
+        if sys.platform == 'win32':
+            result = utils.run(['powershell.exe','-NoProfile','-NonInteractive','-Command',
+                '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_VideoController | Select-Object Name,AdapterCompatibility,PNPDeviceID | ConvertTo-Json -Compress'], timeout=15)
+            rows = json.loads(result.stdout or '[]')
+            if isinstance(rows, dict): rows = [rows]
+            return [{'name':str(row.get('Name','')),'vendor':str(row.get('AdapterCompatibility','')),
+                     'id':str(row.get('PNPDeviceID',''))} for row in rows if isinstance(row,dict)]
+        if sys.platform == 'darwin':
+            result = utils.run(['system_profiler','SPDisplaysDataType','-json'], timeout=20)
+            rows = json.loads(result.stdout or '{}').get('SPDisplaysDataType',[])
+            return [{'name':str(row.get('sppci_model') or row.get('_name') or ''),
+                     'vendor':str(row.get('spdisplays_vendor') or ''),'id':str(index)}
+                    for index,row in enumerate(rows)]
+    except (OSError,ValueError):
+        pass
+    return []

@@ -69,6 +69,9 @@ class NoSpeechError(TranscriptionError):
 def model_cached() -> bool:
     """Модель уже есть локально (внутри .app или в кэше — сеть не нужна)."""
     from . import models
+    from . import settings, whisper_cpp
+    if settings.get().get('asr_engine', 'auto') != 'faster-whisper' and whisper_cpp.binaries() and whisper_cpp.model_path(models.selected()):
+        return True
     try:
         return models.cached(models.selected())
     except ImportError:
@@ -446,6 +449,18 @@ def transcribe(media: Path, workdir: Path, language: Optional[str] = None,
     # Чистим звук: убираем низкочастотный гул и шипение, выравниваем громкость.
     wav = utils.extract_asr_audio(media, workdir / "audio16k.wav",
                                   audio_track=audio_track, window=window)
+    from . import settings, whisper_cpp
+    engine = settings.get().get('asr_engine', 'auto')
+    cpp_error = None
+    cpp_ready = bool(whisper_cpp.binaries() and whisper_cpp.model_path(model_manager.selected()))
+    if engine == 'whisper.cpp' and not cpp_ready:
+        raise TranscriptionError('Установите движок и скачайте GGML-модель whisper.cpp в настройках')
+    if cpp_ready and engine != 'faster-whisper':
+        try:
+            return whisper_cpp.transcribe(wav, model_manager.selected(), duration, language, on_progress)
+        except utils.MediaError as exc:
+            cpp_error = str(exc)
+            print(f'[whisper] {cpp_error}; fallback faster-whisper', file=sys.stderr, flush=True)
     chunk_seconds = max(120, int(os.environ.get("KADRFLOW_WHISPER_CHUNK", "600")))
     trigger = max(chunk_seconds, int(os.environ.get("KADRFLOW_WHISPER_CHUNK_MIN", "1800")))
     long_audio = duration > trigger
@@ -541,5 +556,6 @@ def transcribe(media: Path, workdir: Path, language: Optional[str] = None,
             "rechecked": fixed,
             "language_probability": language_probability,
             "script_retries": script_retries,
+            "cpp_fallback": cpp_error,
         },
     }

@@ -379,6 +379,12 @@ def compute_benchmark():
     return {"encoders": render.benchmark_encoders()}
 
 
+@app.get("/api/compute/adapters")
+def compute_adapters():
+    from . import compute
+    return {"adapters": compute.adapters()}
+
+
 @app.get("/api/system")
 def system_state() -> Dict[str, Any]:
     """Нагрузка машины для виджета: CPU, память, видеокарта."""
@@ -528,8 +534,8 @@ async def upload_composition(kind: str = Form(...), file: UploadFile = File(...)
                 image.thumbnail((2048, 2048))
                 image.convert("RGBA").save(target)
         elif kind == "music":
-            info = utils.probe(temp)
-            if not info["has_audio"] or not 1 <= info["duration"] <= 3600:
+            duration = utils.media_duration(temp)
+            if not utils.audio_tracks(temp) or not 1 <= duration <= 3600:
                 raise ValueError("Нужен аудиофайл длительностью от 1 секунды до 1 часа")
             result = utils.run([ffmpeg(), "-y", "-v", "error", "-i", str(temp), "-vn",
                                 "-ac", "2", "-ar", "48000", "-c:a", "aac", str(target)], timeout=600)

@@ -135,15 +135,23 @@ async function openAssistant() {
 $("#assistantBtn")?.addEventListener("click", openAssistant);
 
 async function openSpeechModels() {
-  aiModal("Распознавание речи — Whisper", `<p class="set-hint">Модели распознают речь локально. Tiny/Base быстрее; Medium/Large требуют больше памяти. Скачивание выполняется только по кнопке. Во время обработки менять модель нельзя.</p><div id="speechModels"></div><p id="speechStatus" role="status" class="set-hint"></p>`, '<button class="btn-ghost" data-close>Закрыть</button>');
+  aiModal("Распознавание речи — Whisper", `<p class="set-hint">Модели распознают речь локально. Tiny/Base быстрее; Medium/Large требуют больше памяти. Скачивание выполняется только по кнопке. Во время обработки менять модель нельзя.</p><label for="speechEngine">Движок</label><select id="speechEngine"><option value="auto">Авто: whisper.cpp, если установлен, иначе faster-whisper</option><option value="faster-whisper">faster-whisper · CPU / NVIDIA CUDA</option><option value="whisper.cpp">whisper.cpp · Metal / Vulkan / CPU</option></select><button class="btn-ghost" id="speechEngineSave">Выбрать движок</button><div id="speechModels"></div><p id="speechStatus" role="status" class="set-hint"></p>`, '<button class="btn-ghost" data-close>Закрыть</button>');
   const root = $("#speechModels");
   let busy = false;
+  let initial = true;
+  $("#speechEngineSave").addEventListener("click", async event => {
+    const button=event.currentTarget;button.disabled=true;
+    try { await api("/api/models/engine", {method:"POST",body:JSON.stringify({engine:$("#speechEngine").value})}); $("#speechStatus").textContent="Движок выбран."; }
+    catch(error) { if($("#speechStatus"))$("#speechStatus").textContent=error.message; }
+    finally {button.disabled=false;}
+  });
   async function refresh() {
     if (!root.isConnected || busy) return;
     try {
       const data = await api("/api/models");
       if (!root.isConnected) return;
-      root.innerHTML = data.models.map(item => `<div class="form-card set-section"><b>${esc(item.name)}${item.name===data.selected?" · выбрана":""}</b><p class="set-hint">${item.error?esc(item.error):({queued:"В очереди скачивания",downloading:"Скачивание…",ready:"Готова"}[item.status] || (item.cached?"Скачана":"Не скачана"))}</p><button class="btn-ghost" data-model="${esc(item.name)}" data-kind="${item.cached?"select":"download"}" ${(item.status==="queued"||item.status==="downloading"||item.name===data.selected&&item.cached)?"disabled":""}>${item.cached?"Выбрать":"Скачать"}</button></div>`).join("");
+      if(initial) { $("#speechEngine").value=data.engine;initial=false; }
+      root.innerHTML = data.models.map(item => `<div class="form-card set-section"><b>${esc(item.name)}${item.name===data.selected?" · выбрана":""}</b><p class="set-hint">faster-whisper: ${item.error?esc(item.error):({queued:"В очереди",downloading:"Скачивание…",ready:"Готова"}[item.status] || (item.cached?"Скачана":"Не скачана"))}<br>whisper.cpp GGML: ${item.cpp_status?.error?esc(item.cpp_status.error):({queued:"В очереди",downloading:"Скачивание…",ready:"Готова"}[item.cpp_status?.status] || (item.cpp_cached?"Скачана":"Не скачана"))}</p><button class="btn-ghost" data-model="${esc(item.name)}" data-kind="select" ${(item.name===data.selected||(!item.cached&&!(data.cpp_available&&item.cpp_cached)))?"disabled":""}>Выбрать</button><button class="btn-ghost" data-model="${esc(item.name)}" data-kind="download" ${(item.cached||["queued","downloading"].includes(item.status))?"disabled":""}>Скачать faster-whisper</button><button class="btn-ghost" data-model="${esc(item.name)}" data-kind="download-cpp" ${(item.cpp_cached||["queued","downloading"].includes(item.cpp_status?.status))?"disabled":""}>Скачать GGML</button></div>`).join("");
       root.querySelectorAll("button").forEach(button => button.addEventListener("click", async () => {
         busy=true; button.disabled=true;
         try { const result=await api(`/api/models/${button.dataset.kind}`, {method:"POST",body:JSON.stringify({name:button.dataset.model})}); if ($("#speechStatus")) $("#speechStatus").textContent=result.environment_override?"Модель задана переменной KADRFLOW_WHISPER; изменение будет доступно после её удаления.":button.dataset.kind==="select"?"Модель выбрана.":"Модель поставлена в очередь скачивания."; }

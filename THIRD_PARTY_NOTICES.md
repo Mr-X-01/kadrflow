@@ -11,6 +11,8 @@ KadrFlow использует следующие открытые компоне
 | bgutil-ytdlp-pot-provider | локальная генерация PO-token | MIT |
 | ffmpeg (imageio-ffmpeg build) | рендер, склейка, ASS | LGPL/GPL (сборка включает libx264 — GPL) |
 | faster-whisper / CTranslate2 | распознавание речи | MIT |
+| whisper.cpp / GGML | нативное распознавание Metal/Vulkan/CPU | MIT, полный текст в assets/licenses/whisper-cpp-LICENSE |
+| Whisper GGML models | модели нативного распознавания | MIT, полный текст в assets/licenses/whisper-model-LICENSE |
 | Whisper Small (Systran/faster-whisper-small) | модель речи | MIT |
 | OpenCV + YuNet | поиск лиц | Apache-2.0 / MIT |
 | pywebview | окно macOS | BSD-3-Clause |

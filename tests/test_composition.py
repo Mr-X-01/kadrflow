@@ -15,6 +15,18 @@ def video(path, color, duration, audio=False):
 
 
 class CompositionTests(unittest.TestCase):
+    def test_audio_only_file_can_be_uploaded_as_music(self):
+        import asyncio, io, wave
+        from fastapi import UploadFile
+        from kadrflow import main
+        raw=io.BytesIO()
+        with wave.open(raw,'wb') as out:
+            out.setnchannels(1);out.setsampwidth(2);out.setframerate(16000)
+            out.writeframes(b'\0\0'*32000)
+        with TemporaryDirectory() as tmp, patch.object(c,'ASSETS',Path(tmp)):
+            result=asyncio.run(main.upload_composition(kind='music',file=UploadFile(filename='music.wav',file=io.BytesIO(raw.getvalue()))))
+            self.assertTrue(result['id'].endswith('.m4a'))
+            self.assertTrue(utils.audio_tracks(c.asset(result['id'])))
     def test_speed_keeps_audio_and_changes_duration(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / 'speed.mp4'

@@ -2323,6 +2323,7 @@ async function openSettings() {
           <p class="set-hint">${esc(conf.compute?.warning || conf.compute?.mechanism || "")}</p>
           <label for="setGpuPreference">Предпочтение видеокарты</label>
           <select id="setGpuPreference">${[["auto","Авто"],["integrated","Встроенная"],["discrete","Дискретная"]].map(([value,label])=>`<option value="${value}" ${(conf.gpu_preference || "auto")===value?"selected":""}>${label}</option>`).join("")}</select>
+          <p id="computeAdapters" class="set-hint">Проверяем список видеокарт…</p>
           <button type="button" class="btn-ghost" id="encoderBenchmark">Проверить скорость энкодеров</button>
           <pre id="encoderBenchmarkResult" class="diag-out hidden" role="status"></pre>
         </div>
@@ -2371,6 +2372,7 @@ async function openSettings() {
     </div>`;
   $("#modal").classList.remove("hidden");
   bindYoutubeSettings();
+  api("/api/compute/adapters").then(data => {const out=$("#computeAdapters");if(out)out.textContent=data.adapters.map(item=>item.name).join(" · ") || "Список адаптеров недоступен. Возможность кодирования проверяется отдельным тестом.";}).catch(()=>{const out=$("#computeAdapters");if(out)out.textContent="Не удалось получить список адаптеров.";});
   $("#setCpuCap")?.addEventListener("input", event => { $("#cpuCapValue").textContent = event.target.value + "%"; });
   $("#setRenderPower")?.addEventListener("input", event => { $("#renderPowerValue").textContent = event.target.value + "%"; });
   $("#encoderBenchmark")?.addEventListener("click", async event => {
