@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.1.0-FF784F?style=flat-square" alt="KadrFlow 0.1.0" />
+  <img src="https://img.shields.io/badge/version-0.1.1-FF784F?style=flat-square" alt="KadrFlow 0.1.1" />
   <img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.12+" />
   <a href="https://t.me/shizukes"><img src="https://img.shields.io/badge/Telegram-%40shizukes-229ED9?style=flat-square&logo=telegram&logoColor=white" alt="Telegram @shizukes" /></a>
 </p>
@@ -33,7 +33,7 @@ Windows 10/11 x64 — установщик `Setup-windows-x64.exe`; Mac с Apple
 из DMG в Applications. Сборки пока не имеют подписи издателя Windows и
 нотариального заверения Apple; система может запросить разрешение на первый запуск.
 
-### Изменения после 0.1.0
+### Изменения в 0.1.1
 
 - Анализ громкости, смеха и аплодисментов читает звук блоками по 30 секунд:
   длинная запись больше не хранится целиком в оперативной памяти этих анализаторов.
