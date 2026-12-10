@@ -57,12 +57,10 @@ jobs:
           python -m unittest
           tests.test_analyze tests.test_render tests.test_cut_pauses
           tests.test_reactions tests.test_ytdlp_ffmpeg tests.test_diagnostics
-          tests.test_monitor tests.test_subtitles -v
+          tests.test_monitor tests.test_subtitles tests.test_audio_streaming
+          tests.test_render_watchdog -v
 
-      # Полный набор — сигнал, а не блокер: на Windows могут всплыть
-      # платформенные мелочи, но артефакт для теста всё равно нужен.
-      - name: Full suite (не блокирует сборку)
-        continue-on-error: true
+      - name: Full suite
         run: python -m unittest discover -s tests -t . -v
 
       - name: Build
@@ -181,6 +179,12 @@ jobs:
 
       - name: Build and sign app
         run: bash build_app.sh
+
+      - name: Audio, subtitles and render regression tests
+        run: >-
+          .venv/bin/python -m unittest tests.test_audio_streaming
+          tests.test_subtitles tests.test_render_watchdog tests.test_analyze
+          tests.test_reactions tests.test_render tests.test_cut_pauses -v
 
       - name: Smoke test (headless HTTP)
         shell: bash

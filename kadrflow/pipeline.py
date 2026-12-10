@@ -514,11 +514,13 @@ def process_project(pid: str) -> None:
                 # У субтитров площадки нет привязки к выбранной звуковой дорожке.
                 raise RuntimeError("Не удалось распознать выбранную аудиодорожку. " + str(exc)[:300]) from exc
             sub_path = downloader.fetch_subtitles(project["url"], workdir,
-                                                  browser=opts.get("cookies_browser") or None)
+                                                  browser=opts.get("cookies_browser") or None,
+                                                  language=opts.get("language") or None)
             if sub_path:
                 segs = utils.parse_vtt(Path(sub_path))
                 if segs:
-                    transcript = {"language": "ru", "duration": duration, "segments": segs,
+                    transcript = {"language": downloader.subtitle_language(Path(sub_path)),
+                                  "duration": duration, "segments": segs,
                                   "engine": "source-subtitles"}
             if transcript is None:
                 raise RuntimeError("Не удалось распознать речь. " + str(exc)[:300]) from exc

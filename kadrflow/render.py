@@ -322,18 +322,30 @@ def _run_encode(cmd: List[str], duration: float,
     timer = threading.Timer(limit, _watchdog)
     timer.daemon = True
     timer.start()
+    last_done = -1.0
     try:
         for line in proc.stdout:
             line = line.strip()
-            if line.startswith("out_time_us=") and on_progress:
+            if line.startswith("out_time_us="):
                 try:
                     done = int(line.split("=", 1)[1]) / 1_000_000
                 except ValueError:
                     continue
-                on_progress(round(max(0.0, min(0.99, done / duration)), 3))
+                # The timeout measures a stall, not the total render duration.
+                if done > last_done:
+                    last_done = done
+                    timer.cancel()
+                    timer = threading.Timer(limit, _watchdog)
+                    timer.daemon = True
+                    timer.start()
+                if on_progress:
+                    on_progress(round(max(0.0, min(0.99, done / max(duration, 0.001))), 3))
         proc.wait()
     finally:
         timer.cancel()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
         reader.join(timeout=2)
         proc.stdout.close()
         proc.stderr.close()

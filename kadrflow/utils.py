@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from .config import ffmpeg
 
@@ -148,6 +148,35 @@ def extract_asr_audio(src: Path, dst: Path, sample_rate: int = 16000, *,
     if proc.returncode != 0 or not dst.exists():
         raise MediaError(f"Не удалось извлечь аудиодорожку: {(proc.stderr or '')[-300:]}")
     return dst
+
+
+def iter_audio_mono(src: Path, sample_rate: int = 16000, *,
+                    audio_track: Optional[int] = None) -> Iterator[Any]:
+    """Decode PCM in bounded blocks; closing the iterator also stops FFmpeg."""
+    import numpy as np
+
+    cmd = [ffmpeg(), "-v", "error", "-i", str(src), "-vn", "-ac", "1",
+           "-ar", str(sample_rate), "-f", "s16le"]
+    if audio_track is not None:
+        cmd += ["-map", f"0:a:{audio_track}"]
+    cmd += ["-"]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            **subprocess_kwargs())
+    assert proc.stdout is not None
+    received = False
+    try:
+        while raw := proc.stdout.read(sample_rate * 30 * 2):
+            if len(raw) % 2:
+                raise MediaError("Неполный PCM-сэмпл от FFmpeg.")
+            received = True
+            yield np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+        if proc.wait() != 0 or not received:
+            raise MediaError("Не удалось прочитать аудио.")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+        proc.stdout.close()
 
 
 def read_audio_mono(src: Path, sample_rate: int = 16000, *,
